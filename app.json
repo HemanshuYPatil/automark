@@ -1,24 +1,29 @@
 {
   "expo": {
-    "name": "syllo",
+    "name": "Syllo",
     "slug": "syllo",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/images/icon.png",
     "userInterfaceStyle": "light",
     "newArchEnabled": true,
+    "plugins": [
+      "expo-router",
+      "expo-font"
+    ],
     "splash": {
-      "image": "./assets/splash-icon.png",
+      "image": "./assets/images/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#ffffff"
+      "backgroundColor": "#9ae7af"
     },
     "ios": {
       "supportsTablet": true
     },
     "android": {
+      "package": "com.package.syllo",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#ffffff"
+        "foregroundImage": "./assets/images/adaptive-icon/foreground.png",
+        "backgroundColor": "#9ae7af"
       },
       "edgeToEdgeEnabled": true
     },

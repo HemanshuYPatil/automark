@@ -18,7 +18,58 @@ import { useLoadFonts } from "../../hooks/useLoadFonts";
 import { router } from "expo-router";
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import { doc, setDoc } from "firebase/firestore";
-import { auth, db } from "../../db/firebase"; 
+import { auth, db } from "../../db/firebase";
+
+// Custom Radio Button Component
+interface RadioButtonProps {
+  label: string;
+  isSelected: boolean;
+  onPress: () => void;
+  disabled?: boolean;
+}
+
+const RadioButton: React.FC<RadioButtonProps> = ({ 
+  label, 
+  isSelected, 
+  onPress, 
+  disabled = false 
+}) => {
+  return (
+    <TouchableOpacity
+      style={[
+        styles.radioButtonContainer,
+        disabled && styles.disabledRadioContainer
+      ]}
+      onPress={onPress}
+      disabled={disabled}
+      activeOpacity={0.7}
+    >
+      <View style={[
+        styles.radioButton,
+        disabled && styles.disabledRadio
+      ]}>
+        {isSelected && (
+          <View style={[
+            styles.radioButtonSelected,
+            disabled && styles.disabledRadioSelected
+          ]} />
+        )}
+      </View>
+      <Text style={[
+        styles.radioButtonLabel,
+        disabled && styles.disabledRadioLabel
+      ]}>
+        {label}
+      </Text>
+    </TouchableOpacity>
+  );
+};
+
+// User Type enum for better type safety
+enum UserType {
+  STUDENT = "student",
+  TEACHER = "teacher"
+}
 
 export default function RegisterScreen() {
   const fontsLoaded = useLoadFonts();
@@ -26,13 +77,15 @@ export default function RegisterScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [userType, setUserType] = useState<UserType | null>(null);
   const [isPasswordVisible, setIsPasswordVisible] = useState(false);
   const [isConfirmPasswordVisible, setIsConfirmPasswordVisible] = useState(false);
-  const [isLoading, setIsLoading] = useState(false); // Loading state
+  const [isLoading, setIsLoading] = useState(false);
 
   if (!fontsLoaded) return null;
 
   const handleRegister = async () => {
+    // Validation checks
     if (password !== confirmPassword) {
       alert("Passwords do not match");
       return;
@@ -43,7 +96,12 @@ export default function RegisterScreen() {
       return;
     }
 
-    setIsLoading(true); // Start loading
+    if (!userType) {
+      alert("Please select whether you are a student or teacher");
+      return;
+    }
+
+    setIsLoading(true);
     console.log("🔄 Starting registration process...");
 
     try {
@@ -52,49 +110,56 @@ export default function RegisterScreen() {
 
       console.log("✅ User created:", user.email);
 
-      // Store extra user info in Firestore
+      // Store extra user info in Firestore with user type
       await setDoc(doc(db, "users", user.uid), {
         uid: user.uid,
         fullName,
         email,
+        userType, // This will store either 'student' or 'teacher'
         createdAt: new Date().toISOString(),
+        // Additional fields based on user type
+        ...(userType === UserType.STUDENT && {
+          enrolledCourses: [],
+          academicLevel: "",
+          studentId: "",
+        }),
+        ...(userType === UserType.TEACHER && {
+          department: "",
+          subjects: [],
+          teacherId: "",
+          qualifications: [],
+        }),
       });
 
-      console.log("💾 User data saved to Firestore");
-      alert("Account created successfully!");
-      router.replace("/tabs/sucess");
+      console.log("💾 User data saved to Firestore with type:", userType);
+      router.replace("/auth/sucess");
 
-    } catch (error) {
+    } catch (error: any) {
       console.error("❌ Registration error:", error);
       
-      if (error instanceof Error) {
-        // Handle different Firebase error codes
-        let errorMessage = "";
-        
-        switch (error.code) {
-          case "auth/email-already-in-use":
-            errorMessage = "This email is already registered. Please use a different email or sign in.";
-            break;
-          case "auth/invalid-email":
-            errorMessage = "Please enter a valid email address.";
-            break;
-          case "auth/weak-password":
-            errorMessage = "Password is too weak. Please use at least 6 characters.";
-            break;
-          case "auth/operation-not-allowed":
-            errorMessage = "Email/password accounts are not enabled. Please contact support.";
-            break;
-          default:
-            errorMessage = error.message || "Registration failed. Please try again.";
-        }
-        
-        alert(errorMessage);
-      } else {
-        console.log("Registration error:", error);
-        alert("An unknown error occurred. Please try again.");
+      // Handle different Firebase error codes
+      let errorMessage = "";
+      
+      switch (error.code) {
+        case "auth/email-already-in-use":
+          errorMessage = "This email is already registered. Please use a different email or sign in.";
+          break;
+        case "auth/invalid-email":
+          errorMessage = "Please enter a valid email address.";
+          break;
+        case "auth/weak-password":
+          errorMessage = "Password is too weak. Please use at least 6 characters.";
+          break;
+        case "auth/operation-not-allowed":
+          errorMessage = "Email/password accounts are not enabled. Please contact support.";
+          break;
+        default:
+          errorMessage = error.message || "Registration failed. Please try again.";
       }
+      
+      alert(errorMessage);
     } finally {
-      setIsLoading(false); // Always stop loading
+      setIsLoading(false);
     }
   };
 
@@ -102,7 +167,7 @@ export default function RegisterScreen() {
     router.push("/auth/login");
   };
 
-  const handlegoback = () => {
+  const handleGoBack = () => {
     router.back();
   };
 
@@ -124,7 +189,7 @@ export default function RegisterScreen() {
           <View style={styles.header}>
             <TouchableOpacity 
               style={styles.backButton} 
-              onPress={handlegoback}
+              onPress={handleGoBack}
               disabled={isLoading}
             >
               <View style={[
@@ -159,7 +224,7 @@ export default function RegisterScreen() {
                   onChangeText={setFullName}
                   autoCapitalize="words"
                   autoCorrect={false}
-                  editable={!isLoading} // Disable input while loading
+                  editable={!isLoading}
                 />
                 <Octicons
                   name="person"
@@ -183,7 +248,7 @@ export default function RegisterScreen() {
                   keyboardType="email-address"
                   autoCapitalize="none"
                   autoCorrect={false}
-                  editable={!isLoading} // Disable input while loading
+                  editable={!isLoading}
                 />
                 <Octicons
                   name="mail"
@@ -193,6 +258,8 @@ export default function RegisterScreen() {
                 />
               </View>
             </View>
+
+          
 
             {/* Password Input */}
             <View style={styles.inputContainer}>
@@ -207,12 +274,12 @@ export default function RegisterScreen() {
                   secureTextEntry={!isPasswordVisible}
                   autoCapitalize="none"
                   autoCorrect={false}
-                  editable={!isLoading} // Disable input while loading
+                  editable={!isLoading}
                 />
                 <TouchableOpacity
                   style={styles.eyeButton}
                   onPress={() => setIsPasswordVisible(!isPasswordVisible)}
-                  disabled={isLoading} // Disable while loading
+                  disabled={isLoading}
                 >
                   <Octicons
                     name={isPasswordVisible ? "eye-closed" : "eye"}
@@ -236,14 +303,14 @@ export default function RegisterScreen() {
                   secureTextEntry={!isConfirmPasswordVisible}
                   autoCapitalize="none"
                   autoCorrect={false}
-                  editable={!isLoading} // Disable input while loading
+                  editable={!isLoading}
                 />
                 <TouchableOpacity
                   style={styles.eyeButton}
                   onPress={() =>
                     setIsConfirmPasswordVisible(!isConfirmPasswordVisible)
                   }
-                  disabled={isLoading} // Disable while loading
+                  disabled={isLoading}
                 >
                   <Octicons
                     name={isConfirmPasswordVisible ? "eye-closed" : "eye"}
@@ -254,6 +321,24 @@ export default function RegisterScreen() {
               </View>
             </View>
 
+  {/* User Type Selection */}
+            <View style={styles.inputContainer}>
+              <Text style={styles.inputLabel}>I am a</Text>
+              <View style={styles.userTypeContainer}>
+                <RadioButton
+                  label="Student"
+                  isSelected={userType === UserType.STUDENT}
+                  onPress={() => setUserType(UserType.STUDENT)}
+                  disabled={isLoading}
+                />
+                <RadioButton
+                  label="Teacher"
+                  isSelected={userType === UserType.TEACHER}
+                  onPress={() => setUserType(UserType.TEACHER)}
+                  disabled={isLoading}
+                />
+              </View>
+            </View>
             {/* Register Button with Loading State */}
             <TouchableOpacity
               style={[
@@ -381,6 +466,63 @@ const styles = StyleSheet.create({
   eyeButton: {
     padding: 4,
   },
+  
+  // User Type Selection Styles
+  userTypeContainer: {
+    backgroundColor: "#F6EFEF",
+    borderRadius: 16,
+    borderColor: "#0000002b",
+    borderWidth: 2,
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    flexDirection: "row",
+    justifyContent: "space-around",
+    alignItems: "center",
+  },
+  
+  // Radio Button Styles
+  radioButtonContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+  },
+  radioButton: {
+    height: 24,
+    width: 24,
+    borderRadius: 12,
+    borderWidth: 2,
+    borderColor: "#000",
+    alignItems: "center",
+    justifyContent: "center",
+    marginRight: 8,
+  },
+  radioButtonSelected: {
+    height: 12,
+    width: 12,
+    borderRadius: 6,
+    backgroundColor: "#000",
+  },
+  radioButtonLabel: {
+    fontSize: 16,
+    fontFamily: "IBM-Medium",
+    color: "#000",
+  },
+  
+  // Disabled Radio Button Styles
+  disabledRadioContainer: {
+    opacity: 0.5,
+  },
+  disabledRadio: {
+    borderColor: "#ccc",
+  },
+  disabledRadioSelected: {
+    backgroundColor: "#ccc",
+  },
+  disabledRadioLabel: {
+    color: "#ccc",
+  },
+  
   registerButton: {
     backgroundColor: "#000",
     borderRadius: 16,

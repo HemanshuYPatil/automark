@@ -97,6 +97,8 @@ export default function Homescreen() {
   }, [loading]);
 
   const loadExcelFiles = async () => {
+
+  
     try {
       setLoadingFiles(true);
       const documentsDir = FileSystem.documentDirectory;
@@ -258,7 +260,7 @@ export default function Homescreen() {
           <Text style={styles.grabText}>
             {userData?.fullName || "Loading..."}
           </Text>
-          <Text style={styles.emailText}>{userData?.email}</Text>
+          {/* <Text style={styles.emailText}>{userData?.email}</Text> */}
         </View>
         <TouchableOpacity
           style={styles.profilePic}
@@ -316,7 +318,9 @@ export default function Homescreen() {
           </View>
         </View>
         {/* Excel Files Section */}
-        <View style={styles.section}>
+        {
+          userData?.userType === "teacher" && (
+              <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Saved Files</Text>
             <TouchableOpacity
@@ -352,6 +356,9 @@ export default function Homescreen() {
             )}
           </View>
         </View>
+          )
+        }
+      
       </ScrollView>
     </SafeAreaView>
   );
@@ -381,7 +388,7 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "flex-start",
     paddingHorizontal: 20,
-    paddingTop: 20,
+    paddingTop: 30,
     paddingBottom: 12,
   },
   headerLeft: {

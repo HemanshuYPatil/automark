@@ -184,9 +184,9 @@ export default function ProfileScreen({ navigation }: any) {
                   <Text style={styles.infoValue}>{userData?.fullName || "Not set"}</Text>
                 </View>
               </View>
-              <TouchableOpacity style={styles.editButton}>
+              {/* <TouchableOpacity style={styles.editButton}>
                 <Text style={styles.editButtonText}>Edit</Text>
-              </TouchableOpacity>
+              </TouchableOpacity> */}
             </View>
           </View>
 

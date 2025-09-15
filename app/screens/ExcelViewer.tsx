@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   View,
   Text,
@@ -10,17 +10,26 @@ import {
   TextInput,
   ScrollView,
   ActivityIndicator,
-} from "react-native";
-import { Octicons } from "@expo/vector-icons";
-import * as FileSystem from "expo-file-system";
-import * as Sharing from "expo-sharing";
-import XLSX from "xlsx";
-import { Buffer } from "buffer";
-import { router, useLocalSearchParams } from "expo-router";
+  useWindowDimensions,
+} from 'react-native';
+import { Octicons } from '@expo/vector-icons';
+import * as FileSystem from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
+import XLSX from 'xlsx';
+import { Buffer } from 'buffer';
+import { router, useLocalSearchParams } from 'expo-router';
 
 interface ExcelData {
   [key: string]: any;
 }
+
+interface TableColumn {
+  key: string;
+  label: string;
+  width: number;
+}
+
+type TableRow = Record<string, any>;
 
 export default function ExcelViewer() {
   const params = useLocalSearchParams<{
@@ -29,67 +38,116 @@ export default function ExcelViewer() {
   }>();
 
   const [loading, setLoading] = useState(true);
-  const [excelData, setExcelData] = useState<ExcelData[]>([]);
-  const [headers, setHeaders] = useState<string[]>([]);
+  const [excelData, setExcelData] = useState<TableRow[]>([]);
+  const [columns, setColumns] = useState<TableColumn[]>([]);
   const [editingFileName, setEditingFileName] = useState(false);
-  const [newFileName, setNewFileName] = useState("");
-  const [originalFileName, setOriginalFileName] = useState("");
+  const [newFileName, setNewFileName] = useState('');
+  const [originalFileName, setOriginalFileName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+
+  const windowWidth = useWindowDimensions().width;
+
+  // Ensure all rows have all columns (pad missing values)
+  const paddedData = useMemo(() => {
+    if (!columns.length || !excelData.length) return [];
+    return excelData.map(row => {
+      const paddedRow = { ...row };
+      columns.forEach(col => {
+        if (paddedRow[col.key] === undefined) paddedRow[col.key] = '';
+      });
+      return paddedRow;
+    });
+  }, [excelData, columns]);
+
+  // Dynamically calculate column widths based on content
+  const updatedColumns = useMemo(() => {
+    if (!columns.length || !paddedData.length) return columns;
+
+    // Measure content lengths for each column's header and cell values
+    const colWidths = columns.map(col => {
+      // Minimum width for readability
+      let maxLength = col.label.length;
+      paddedData.slice(0, 10).forEach(row => {
+        const val = String(row[col.key]) || '';
+        maxLength = Math.max(maxLength, val.length);
+      });
+      // Scale width (empirical, you may tweak)
+      return Math.min(Math.max(120, maxLength * 8), 240);
+    });
+
+    // Adjust for available screen width
+    const usedWidth = colWidths.reduce((sum, w) => sum + w, 0) + 20; // + padding
+    const widthRatio = Math.min(1, windowWidth / usedWidth);
+
+    return columns.map((col, idx) => ({
+      ...col,
+      width: Math.max(100, colWidths[idx] * widthRatio),
+    }));
+  }, [columns, paddedData, windowWidth]);
 
   useEffect(() => {
     if (params.fileName) {
-      const nameWithoutExt = params.fileName.replace(".xlsx", "");
+      const nameWithoutExt = params.fileName.replace('.xlsx', '');
       setOriginalFileName(nameWithoutExt);
       setNewFileName(nameWithoutExt);
     }
     loadExcelData();
-  }, []);
+  }, [params.filePath]);
 
   const loadExcelData = async () => {
+    setLoading(true);
+    setError(null);
     try {
-      setLoading(true);
+      if (!params.filePath) throw new Error('No file path provided');
 
-      if (!params.filePath) {
-        throw new Error("No file path provided");
-      }
-
-      // Check if file exists
       const fileInfo = await FileSystem.getInfoAsync(params.filePath);
-      if (!fileInfo.exists) {
-        throw new Error("File does not exist");
-      }
+      if (!fileInfo.exists) throw new Error('File does not exist');
 
-      // Read file as base64
       const base64Data = await FileSystem.readAsStringAsync(params.filePath, {
         encoding: FileSystem.EncodingType.Base64,
       });
 
-      // Convert base64 to array buffer
-      const arrayBuffer = Buffer.from(base64Data, "base64");
-
-      // Parse Excel file
-      const workbook = XLSX.read(arrayBuffer, { type: "array" });
+      const arrayBuffer = Buffer.from(base64Data, 'base64');
+      const workbook = XLSX.read(arrayBuffer, { type: 'array' });
       const firstSheetName = workbook.SheetNames[0];
       const worksheet = workbook.Sheets[firstSheetName];
 
-      // Convert to JSON
       const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
 
-      if (jsonData.length > 0) {
-        const headers = jsonData[0] as string[];
-        const dataRows = jsonData.slice(1).map((row: any[]) => {
-          const rowObject: ExcelData = {};
-          headers.forEach((header, index) => {
-            rowObject[header] = row[index] || "";
-          });
-          return rowObject;
-        });
-
-        setHeaders(headers);
-        setExcelData(dataRows);
+      if (jsonData.length === 0) {
+        setColumns([]);
+        setExcelData([]);
+        return;
       }
-    } catch (error) {
-      console.error("Error loading Excel data:", error);
-      Alert.alert("Error", "Failed to load Excel file");
+
+      // Extract headers (skip empty strings)
+      const rawHeaders = (jsonData[0] as string[]).map(h => String(h).trim());
+      const uniqueHeaders = rawHeaders
+        .map((h, i) => (h ? h : `Column ${i + 1}`))
+        .filter((h, i, arr) => arr.indexOf(h) === i); // Remove duplicates
+
+      // Map rows to objects, pad with empty strings for missing columns
+      const rows = jsonData.slice(1).map((row: any[]) => {
+        const rowObj: Record<string, any> = {};
+        uniqueHeaders.forEach((h, idx) => {
+          rowObj[h] = row[idx] !== undefined ? String(row[idx]) : '';
+        });
+        return rowObj;
+      });
+
+      // Create columns array with unique headers and initial widths
+      const cols = uniqueHeaders.map(key => ({
+        key,
+        label: key,
+        width: 120,
+      }));
+
+      setColumns(cols);
+      setExcelData(rows);
+    } catch (err: any) {
+      console.error('Error loading Excel data:', err);
+      Alert.alert('Error', 'Failed to load Excel file');
+      setError(err.message);
     } finally {
       setLoading(false);
     }
@@ -103,33 +161,31 @@ export default function ExcelViewer() {
     }
 
     try {
-      // Simple alphanumeric and spaces, then replace spaces with underscores
       const sanitizedFileName = newFileName
         .trim()
-        .replace(/[^a-zA-Z0-9\s]/g, "") // Allow spaces initially
-        .replace(/\s+/g, "_") // Replace spaces with underscores
-        .replace(/_{2,}/g, "_") // Replace multiple underscores with single
-        .replace(/^_+|_+$/g, "") // Remove leading/trailing underscores
+        .replace(/[^a-zA-Z0-9\s]/g, '')
+        .replace(/\s+/g, '_')
+        .replace(/_{2,}/g, '_')
+        .replace(/^_+|_+$/g, '')
         .substring(0, 50);
 
       if (sanitizedFileName.length < 1) {
-        Alert.alert("Invalid Name", "Please enter a valid file name");
+        Alert.alert('Invalid Name', 'Please enter a valid file name');
         setNewFileName(originalFileName);
         setEditingFileName(false);
         return;
       }
 
       const newFilePath = `${FileSystem.documentDirectory}${sanitizedFileName}.xlsx`;
-
-      // Check if a file with this exact name already exists
       const existingFileInfo = await FileSystem.getInfoAsync(newFilePath);
+
       if (existingFileInfo.exists) {
         Alert.alert(
-          "File Already Exists",
+          'File Already Exists',
           `A file named "${sanitizedFileName}.xlsx" already exists. Please choose a different name.`,
           [
             {
-              text: "OK",
+              text: 'OK',
               onPress: () => {
                 setNewFileName(originalFileName);
                 setEditingFileName(false);
@@ -140,50 +196,38 @@ export default function ExcelViewer() {
         return;
       }
 
-      // Read original file content
       const fileContent = await FileSystem.readAsStringAsync(params.filePath, {
         encoding: FileSystem.EncodingType.Base64,
       });
 
-      // Write to new location with exact name
       await FileSystem.writeAsStringAsync(newFilePath, fileContent, {
         encoding: FileSystem.EncodingType.Base64,
       });
 
-      // Verify new file exists
       const newFileInfo = await FileSystem.getInfoAsync(newFilePath);
-      if (!newFileInfo.exists) {
-        throw new Error("Failed to create renamed file");
-      }
+      if (!newFileInfo.exists) throw new Error('Failed to create renamed file');
 
-      // Delete original file
+      // Try to delete original, but proceed even if it fails
       try {
         const originalExists = await FileSystem.getInfoAsync(params.filePath);
         if (originalExists.exists) {
           await FileSystem.deleteAsync(params.filePath, { idempotent: true });
-          console.log("Original file deleted successfully");
         }
       } catch (deleteError) {
-        console.log(
-          "Note: Could not delete original file, but rename succeeded"
-        );
+        console.log('Note: Could not delete original file, but rename succeeded');
       }
 
-      // Update state with the clean name (no timestamp)
       setOriginalFileName(sanitizedFileName);
       setNewFileName(sanitizedFileName);
       setEditingFileName(false);
-
-      Alert.alert("Success", `File renamed to "${sanitizedFileName}.xlsx"`);
-
-      // Update route params
+      Alert.alert('Success', `File renamed to "${sanitizedFileName}.xlsx"`);
       router.setParams({
         filePath: newFilePath,
         fileName: `${sanitizedFileName}.xlsx`,
       });
-    } catch (error) {
-      console.error("Error renaming file:", error);
-      Alert.alert("Error", "Failed to rename file. Please try again.");
+    } catch (err: any) {
+      console.error('Error renaming file:', err);
+      Alert.alert('Error', 'Failed to rename file. Please try again.');
       setNewFileName(originalFileName);
       setEditingFileName(false);
     }
@@ -194,37 +238,36 @@ export default function ExcelViewer() {
       const isAvailable = await Sharing.isAvailableAsync();
       if (isAvailable) {
         await Sharing.shareAsync(params.filePath, {
-          mimeType:
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          dialogTitle: "Save Excel File",
-          UTI: "com.microsoft.excel.xlsx",
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          dialogTitle: 'Save Excel File',
+          UTI: 'com.microsoft.excel.xlsx',
         });
       } else {
-        Alert.alert("Error", "Sharing is not available on this device");
+        Alert.alert('Error', 'Sharing is not available on this device');
       }
-    } catch (error) {
-      console.error("Error sharing file:", error);
-      Alert.alert("Error", "Failed to download file");
+    } catch (err: any) {
+      console.error('Error sharing file:', err);
+      Alert.alert('Error', 'Failed to download file');
     }
   };
 
   const handleDelete = () => {
     Alert.alert(
-      "Delete File",
-      "Are you sure you want to delete this file? This action cannot be undone.",
+      'Delete File',
+      'Are you sure you want to delete this file? This action cannot be undone.',
       [
-        { text: "Cancel", style: "cancel" },
+        { text: 'Cancel', style: 'cancel' },
         {
-          text: "Delete",
-          style: "destructive",
+          text: 'Delete',
+          style: 'destructive',
           onPress: async () => {
             try {
               await FileSystem.deleteAsync(params.filePath);
-              Alert.alert("Success", "File deleted successfully");
+              Alert.alert('Success', 'File deleted successfully');
               router.back();
-            } catch (error) {
-              console.error("Error deleting file:", error);
-              Alert.alert("Error", "Failed to delete file");
+            } catch (err: any) {
+              console.error('Error deleting file:', err);
+              Alert.alert('Error', 'Failed to delete file');
             }
           },
         },
@@ -247,25 +290,15 @@ export default function ExcelViewer() {
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
-
-      {/* Header - Matching Profile Screen Style */}
       <View style={styles.header}>
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={() => router.back()}
-        >
+        <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
           <View style={styles.backButtonCircle}>
             <Octicons name="arrow-left" size={20} color="#000" />
           </View>
         </TouchableOpacity>
-
         <Text style={styles.headerTitle}>Excel Viewer</Text>
-
         <View style={styles.headerActions}>
-          <TouchableOpacity
-            style={styles.actionButton}
-            onPress={handleDownload}
-          >
+          <TouchableOpacity style={styles.actionButton} onPress={handleDownload}>
             <Octicons name="download" size={18} color="#000" />
           </TouchableOpacity>
           <TouchableOpacity style={styles.actionButton} onPress={handleDelete}>
@@ -273,19 +306,16 @@ export default function ExcelViewer() {
           </TouchableOpacity>
         </View>
       </View>
-
       <ScrollView
         style={styles.content}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
       >
-        {/* File Info Card - Profile Card Style */}
         <View style={styles.section}>
           <View style={styles.fileCard}>
             <View style={styles.fileIcon}>
               <Text style={styles.fileIconText}>📊</Text>
             </View>
-
             {editingFileName ? (
               <TextInput
                 style={styles.fileNameInput}
@@ -301,70 +331,70 @@ export default function ExcelViewer() {
             ) : (
               <TouchableOpacity onPress={() => setEditingFileName(true)}>
                 <Text style={styles.fileName}>{originalFileName}</Text>
-                <Text style={styles.fileSubtitle}>Tap to edit name</Text>
+                <Text style={styles.fileSubtitle}>(Tap to edit name)</Text>
               </TouchableOpacity>
             )}
-
             <View style={styles.fileBadge}>
               <Text style={styles.fileBadgeText}>Excel File (.xlsx)</Text>
             </View>
           </View>
         </View>
-
-        {/* File Statistics */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>File Statistics</Text>
           </View>
-
           <View style={styles.statsContainer}>
             <View style={styles.statCard}>
-              <Text style={styles.statNumber}>{excelData.length}</Text>
+              <Text style={styles.statNumber}>{paddedData.length}</Text>
               <Text style={styles.statLabel}>Total Rows</Text>
             </View>
             <View style={styles.statCard}>
-              <Text style={styles.statNumber}>{headers.length}</Text>
+              <Text style={styles.statNumber}>{columns.length}</Text>
               <Text style={styles.statLabel}>Columns</Text>
             </View>
             <View style={styles.statCard}>
               <Text style={styles.statNumber}>
-                {excelData.length * headers.length}
+                {paddedData.length * columns.length}
               </Text>
               <Text style={styles.statLabel}>Total Cells</Text>
             </View>
           </View>
         </View>
-
-        {/* Excel Data Table */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Data Preview</Text>
           </View>
-
-          <View style={styles.tableCard}>
-            {excelData.length > 0 ? (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={true}
-                style={styles.horizontalScroll}
-              >
+          {!!error ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyStateIcon}>⚠️</Text>
+              <Text style={styles.emptyStateText}>Error Loading File</Text>
+              <Text style={styles.emptyStateSubtext}>{error}</Text>
+            </View>
+          ) : columns.length === 0 || paddedData.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyStateIcon}>📄</Text>
+              <Text style={styles.emptyStateText}>No Data Found</Text>
+              <Text style={styles.emptyStateSubtext}>
+                The Excel file appears to be empty or in an unsupported format
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.tableCard}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={true} style={styles.horizontalScroll}>
                 <View style={styles.table}>
-                  {/* Headers */}
                   <View style={styles.tableRow}>
-                    {headers.map((header, index) => (
+                    {updatedColumns.map((col, index) => (
                       <View
                         key={index}
-                        style={[styles.tableCell, styles.headerCell]}
+                        style={[styles.tableCell, styles.headerCell, { width: col.width }]}
                       >
                         <Text style={styles.headerText} numberOfLines={2}>
-                          {header || `Column ${index + 1}`}
+                          {col.label}
                         </Text>
                       </View>
                     ))}
                   </View>
-
-                  {/* Data Rows - Show first 10 rows */}
-                  {excelData.slice(0, 10).map((row, rowIndex) => (
+                  {paddedData.slice(0, 10).map((row, rowIndex) => (
                     <View
                       key={rowIndex}
                       style={[
@@ -372,43 +402,34 @@ export default function ExcelViewer() {
                         rowIndex % 2 === 1 && styles.alternateRow,
                       ]}
                     >
-                      {headers.map((header, cellIndex) => (
-                        <View key={cellIndex} style={styles.tableCell}>
+                      {updatedColumns.map((col, cellIndex) => (
+                        <View
+                          key={cellIndex}
+                          style={[styles.tableCell, { width: col.width }]}
+                        >
                           <Text style={styles.cellText} numberOfLines={2}>
-                            {String(row[header] || "")}
+                            {typeof row[col.key] === 'undefined' ? '' : row[col.key]}
                           </Text>
                         </View>
                       ))}
                     </View>
                   ))}
-
-                  {excelData.length > 10 && (
+                  {paddedData.length > 10 && (
                     <View style={styles.moreRowsIndicator}>
                       <Text style={styles.moreRowsText}>
-                        + {excelData.length - 10} more rows...
+                        + {paddedData.length - 10} more rows...
                       </Text>
                     </View>
                   )}
                 </View>
               </ScrollView>
-            ) : (
-              <View style={styles.emptyState}>
-                <Text style={styles.emptyStateIcon}>📄</Text>
-                <Text style={styles.emptyStateText}>No Data Found</Text>
-                <Text style={styles.emptyStateSubtext}>
-                  The Excel file appears to be empty or in an unsupported format
-                </Text>
-              </View>
-            )}
-          </View>
+            </View>
+          )}
         </View>
-
-        {/* File Details */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>File Details</Text>
           </View>
-
           <View style={styles.infoCard}>
             <View style={styles.infoRow}>
               <View style={styles.infoLeft}>
@@ -420,7 +441,6 @@ export default function ExcelViewer() {
               </View>
             </View>
           </View>
-
           <View style={styles.infoCard}>
             <View style={styles.infoRow}>
               <View style={styles.infoLeft}>
@@ -428,7 +448,7 @@ export default function ExcelViewer() {
                 <View style={styles.infoContent}>
                   <Text style={styles.infoLabel}>Data Dimensions</Text>
                   <Text style={styles.infoValue}>
-                    {excelData.length} rows × {headers.length} columns
+                    {paddedData.length} rows × {columns.length} columns
                   </Text>
                 </View>
               </View>
@@ -443,23 +463,22 @@ export default function ExcelViewer() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#FFFFFF",
+    backgroundColor: '#FFFFFF',
   },
   loadingContainer: {
     flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   loadingText: {
     marginTop: 10,
     fontSize: 16,
-    fontFamily: "IBM-Regular",
-    color: "#666",
+    color: '#666',
   },
   header: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     paddingHorizontal: 20,
     paddingTop: 20,
     paddingBottom: 20,
@@ -472,32 +491,32 @@ const styles = StyleSheet.create({
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "#F6EFEF",
-    borderColor: "#0000002b",
+    backgroundColor: '#F6EFEF',
+    borderColor: 'rgba(0, 0, 0, 0.17)',
     borderWidth: 2,
-    justifyContent: "center",
-    alignItems: "center",
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   headerTitle: {
     fontSize: 20,
-    fontFamily: "IBM-Bold",
-    color: "#000",
+    fontWeight: 'bold',
+    color: '#000',
   },
   headerActions: {
-    flexDirection: "row",
+    flexDirection: 'row',
     gap: 8,
     width: 100,
-    justifyContent: "flex-end",
+    justifyContent: 'flex-end',
   },
   actionButton: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: "#F6EFEF",
-    borderColor: "#0000002b",
+    backgroundColor: '#F6EFEF',
+    borderColor: 'rgba(0, 0, 0, 0.17)',
     borderWidth: 2,
-    justifyContent: "center",
-    alignItems: "center",
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   content: {
     flex: 1,
@@ -510,20 +529,20 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
   },
   fileCard: {
-    backgroundColor: "#F0F9FF",
+    backgroundColor: '#F0F9FF',
     borderRadius: 20,
     padding: 24,
-    alignItems: "center",
-    borderColor: "#0000001a",
+    alignItems: 'center',
+    borderColor: 'rgba(0, 0, 0, 0.1)',
     borderWidth: 1,
   },
   fileIcon: {
     width: 80,
     height: 80,
     borderRadius: 40,
-    backgroundColor: "#FF6B47",
-    justifyContent: "center",
-    alignItems: "center",
+    backgroundColor: '#FF6B47',
+    justifyContent: 'center',
+    alignItems: 'center',
     marginBottom: 16,
   },
   fileIconText: {
@@ -531,136 +550,129 @@ const styles = StyleSheet.create({
   },
   fileName: {
     fontSize: 24,
-    fontFamily: "IBM-Bold",
-    color: "#000",
+    fontWeight: 'bold',
+    color: '#000',
     marginBottom: 4,
-    textAlign: "center",
+    textAlign: 'center',
   },
   fileSubtitle: {
     fontSize: 16,
-    fontFamily: "IBM-Regular",
-    color: "#666",
+    color: '#666',
     marginBottom: 12,
-    textAlign: "center",
+    textAlign: 'center',
   },
   fileNameInput: {
     fontSize: 24,
-    fontFamily: "IBM-Bold",
-    color: "#000",
-    textAlign: "center",
+    fontWeight: 'bold',
+    color: '#000',
+    textAlign: 'center',
     borderBottomWidth: 2,
-    borderBottomColor: "#000",
+    borderBottomColor: '#000',
     paddingVertical: 4,
     marginBottom: 16,
     minWidth: 200,
   },
   fileBadge: {
-    backgroundColor: "#FFFFFF",
+    backgroundColor: '#FFFFFF',
     paddingHorizontal: 16,
     paddingVertical: 6,
     borderRadius: 15,
-    borderColor: "#0000001a",
+    borderColor: 'rgba(0, 0, 0, 0.1)',
     borderWidth: 1,
   },
   fileBadgeText: {
     fontSize: 12,
-    fontFamily: "IBM-Regular",
-    color: "#000",
+    color: '#000',
   },
   sectionHeader: {
     marginBottom: 16,
   },
   sectionTitle: {
     fontSize: 20,
-    fontFamily: "IBM-Bold",
-    color: "#000",
+    fontWeight: 'bold',
+    color: '#000',
   },
   statsContainer: {
-    flexDirection: "row",
+    flexDirection: 'row',
     gap: 8,
   },
   statCard: {
     flex: 1,
-    backgroundColor: "#F6EFEF",
+    backgroundColor: '#F6EFEF',
     borderRadius: 16,
     paddingVertical: 20,
-    alignItems: "center",
-    borderColor: "#0000002b",
+    alignItems: 'center',
+    borderColor: 'rgba(0, 0, 0, 0.17)',
     borderWidth: 2,
   },
   statNumber: {
     fontSize: 28,
-    fontFamily: "IBM-Bold",
-    color: "#FF6B47",
+    fontWeight: 'bold',
+    color: '#FF6B47',
     marginBottom: 4,
   },
   statLabel: {
     fontSize: 12,
-    fontFamily: "IBM-Regular",
-    color: "#666",
-    textAlign: "center",
+    color: '#666',
+    textAlign: 'center',
   },
   tableCard: {
-    backgroundColor: "#F6EFEF",
+    backgroundColor: '#F6EFEF',
     borderRadius: 16,
-    borderColor: "#0000002b",
+    borderColor: 'rgba(0, 0, 0, 0.17)',
     borderWidth: 2,
-    overflow: "hidden",
+    overflow: 'hidden',
   },
   horizontalScroll: {
     maxHeight: 400,
   },
   table: {
-    backgroundColor: "#FFFFFF",
-    margin: 16,
+    backgroundColor: '#FFFFFF',
     borderRadius: 12,
-    overflow: "hidden",
+    overflow: 'hidden',
+    margin: 12,
   },
   tableRow: {
-    flexDirection: "row",
+    flexDirection: 'row',
     minHeight: 48,
+    alignItems: 'center',
   },
   alternateRow: {
-    backgroundColor: "#FAFAFA",
+    backgroundColor: '#FAFAFA',
   },
   tableCell: {
-    minWidth: 120,
-    maxWidth: 180,
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRightWidth: 1,
     borderBottomWidth: 1,
-    borderColor: "#E5E5E5",
-    justifyContent: "center",
+    borderColor: '#E5E5E5',
+    justifyContent: 'center',
   },
   headerCell: {
-    backgroundColor: "#F0F9FF",
+    backgroundColor: '#F0F9FF',
     minHeight: 48,
   },
   headerText: {
     fontSize: 14,
-    fontFamily: "IBM-Bold",
-    color: "#000",
-    textAlign: "center",
+    fontWeight: 'bold',
+    textAlign: 'center',
   },
   cellText: {
     fontSize: 14,
-    fontFamily: "IBM-Regular",
-    color: "#333",
     lineHeight: 18,
+    color: '#333',
   },
   moreRowsIndicator: {
     padding: 16,
-    backgroundColor: "#F8F9FA",
-    alignItems: "center",
+    backgroundColor: '#F8F9FA',
+    alignItems: 'center',
   },
   moreRowsText: {
     fontSize: 14,
-    fontFamily: "IBM-Medium",
-    color: "#666",
+    color: '#666',
   },
   emptyState: {
-    alignItems: "center",
+    alignItems: 'center',
     paddingVertical: 48,
     paddingHorizontal: 24,
   },
@@ -670,34 +682,33 @@ const styles = StyleSheet.create({
   },
   emptyStateText: {
     fontSize: 18,
-    fontFamily: "IBM-Bold",
-    color: "#000",
+    fontWeight: 'bold',
+    color: '#000',
     marginBottom: 8,
-    textAlign: "center",
+    textAlign: 'center',
   },
   emptyStateSubtext: {
     fontSize: 14,
-    fontFamily: "IBM-Regular",
-    color: "#666",
-    textAlign: "center",
+    color: '#666',
+    textAlign: 'center',
     lineHeight: 18,
   },
   infoCard: {
-    backgroundColor: "#F6EFEF",
+    backgroundColor: '#F6EFEF',
     borderRadius: 16,
     padding: 16,
     marginBottom: 12,
-    borderColor: "#0000002b",
+    borderColor: 'rgba(0, 0, 0, 0.17)',
     borderWidth: 2,
   },
   infoRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   infoLeft: {
-    flexDirection: "row",
-    alignItems: "center",
+    flexDirection: 'row',
+    alignItems: 'center',
     flex: 1,
   },
   infoIcon: {
@@ -709,13 +720,11 @@ const styles = StyleSheet.create({
   },
   infoLabel: {
     fontSize: 12,
-    fontFamily: "IBM-Regular",
-    color: "#666",
+    color: '#666',
     marginBottom: 2,
   },
   infoValue: {
     fontSize: 16,
-    fontFamily: "IBM-Medium",
-    color: "#000",
+    color: '#000',
   },
 });

@@ -9,7 +9,16 @@
     "newArchEnabled": true,
     "plugins": [
       "expo-router",
-      "expo-font"
+      "expo-font",
+      [
+        "@sentry/react-native/expo",
+        {
+          "organization": "syllo-error-management",
+          "project": "react-native",
+          "url": "https://sentry.io/"
+
+        }
+      ]
     ],
     "splash": {
       "image": "./assets/images/splash.png",
@@ -20,7 +29,7 @@
       "supportsTablet": true
     },
     "android": {
-      "package": "com.package.syllo",
+      "package": "com.syllo.app",
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon/foreground.png",
         "backgroundColor": "#9ae7af"
@@ -29,6 +38,13 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "68dcc262-787d-4346-834e-248b49054c71"
+      }
+    },
+    "owner": "sylloai"
   }
 }

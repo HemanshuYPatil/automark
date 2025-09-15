@@ -104,7 +104,7 @@ export default function FoxwiseScreen() {
             router.replace("/auth/login");
           }}
         >
-          <Text style={styles.continueButtonText}>Continue</Text>
+          <Text style={styles.continueButtonText}>Get Started</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>

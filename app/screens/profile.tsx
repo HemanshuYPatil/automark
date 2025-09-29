@@ -9,6 +9,7 @@ import {
   SafeAreaView,
   ActivityIndicator,
   Alert,
+  Linking,
 } from "react-native";
 import { useLoadFonts } from "../../hooks/useLoadFonts";
 import { onAuthStateChanged, User, signOut } from "firebase/auth";
@@ -102,6 +103,23 @@ export default function ProfileScreen({ navigation }: any) {
     );
   };
 
+  const handleEmailDeveloper = (name: string) => {
+    Alert.alert(
+      "Contact Developer",
+      `Send an email to ${name}?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Send Email",
+          onPress: () => {
+            const email = "support@answersheet.app"; // You can customize this
+            Linking.openURL(`mailto:${email}?subject=Regarding Answer Sheet App&body=Hello ${name},`);
+          }
+        }
+      ]
+    );
+  };
+
   if (!fontsLoaded || loading) {
     return (
       <SafeAreaView style={styles.container}>
@@ -134,6 +152,13 @@ export default function ProfileScreen({ navigation }: any) {
     }
     return 'Recently';
   };
+
+  const developers = [
+    { name: "Ghotekar Hrudyeshvar Laxman", role: "Lead Developer" },
+    { name: "Ghule Adity Annasaheb", role: "Frontend Developer" },
+    { name: "Dixit Sanskruti Audumbar", role: "UI/UX Designer" },
+    { name: "Borade Shreya Santosh", role: "Backend Developer" }
+  ];
 
   return (
     <SafeAreaView style={styles.container}>
@@ -184,9 +209,6 @@ export default function ProfileScreen({ navigation }: any) {
                   <Text style={styles.infoValue}>{userData?.fullName || "Not set"}</Text>
                 </View>
               </View>
-              {/* <TouchableOpacity style={styles.editButton}>
-                <Text style={styles.editButtonText}>Edit</Text>
-              </TouchableOpacity> */}
             </View>
           </View>
 
@@ -199,15 +221,103 @@ export default function ProfileScreen({ navigation }: any) {
                   <Text style={styles.infoValue}>{userData?.email || "Not set"}</Text>
                 </View>
               </View>
-             
             </View>
           </View>
-
-         
         </View>
 
+        {/* App Version
+        <View style={styles.section}>
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>App Information</Text>
+          </View>
 
-      
+          <View style={styles.versionCard}>
+            <View style={styles.versionHeader}>
+              <View style={styles.appIconContainer}>
+                <Text style={styles.appIcon}>📊</Text>
+              </View>
+              <View style={styles.versionInfo}>
+                <Text style={styles.versionNumber}>Version 1.0.0</Text>
+                <Text style={styles.buildInfo}>Build 2025.09.29</Text>
+              </View>
+            </View>
+            
+           
+          </View>
+        </View> */}
+
+        {/* About & Developers */}
+        <View style={styles.section}>
+          {/* <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>About & Development Team</Text>
+          </View>
+
+          <View style={styles.aboutCard}>
+            <View style={styles.aboutHeader}>
+              <Text style={styles.aboutIcon}>🎓</Text>
+              <Text style={styles.aboutTitle}>Academic Project</Text>
+            </View>
+            <Text style={styles.aboutDescription}>
+              This Answer Sheet Processing App was developed as an academic project to automate 
+              the evaluation and data extraction process from answer sheets using AI and cloud storage.
+            </Text>
+          </View> */}
+
+          {/* Developers Section */}
+          <View style={styles.developersSection}>
+            <Text style={styles.developersTitle}>Developed By</Text>
+            
+            {developers.map((developer, index) => (
+              <TouchableOpacity
+                key={index}
+                style={styles.developerCard}
+                // onPress={() => handleEmailDeveloper(developer.name)}
+                activeOpacity={0.7}
+              >
+                <View style={styles.developerLeft}>
+                  <View style={styles.developerAvatar}>
+                    <Text style={styles.developerInitials}>
+                      {developer.name.split(' ').map(n => n[0]).join('').substring(0, 2)}
+                    </Text>
+                  </View>
+                  <View style={styles.developerInfo}>
+                    <Text style={styles.developerName}>{developer.name}</Text>
+                    {/* <Text style={styles.developerRole}>{developer.role}</Text> */}
+                  </View>
+                </View>
+                {/* <View style={styles.developerRight}>
+                  <Octicons name="mail" size={18} color="#4A90E2" />
+                </View> */}
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* Project Info */}
+          {/* <View style={styles.projectCard}>
+            <View style={styles.projectHeader}>
+              <Text style={styles.projectIcon}>🏫</Text>
+              <View style={styles.projectInfo}>
+                <Text style={styles.projectTitle}>Project Information</Text>
+                <Text style={styles.projectSubtitle}>Academic Development Project</Text>
+              </View>
+            </View>
+            
+            <View style={styles.projectDetails}>
+              <View style={styles.projectDetailRow}>
+                <Text style={styles.projectDetailLabel}>Technologies Used</Text>
+                <Text style={styles.projectDetailValue}>React Native, Expo, Firebase, OpenRouter AI</Text>
+              </View>
+              <View style={styles.projectDetailRow}>
+                <Text style={styles.projectDetailLabel}>Features</Text>
+                <Text style={styles.projectDetailValue}>AI-powered OCR, Cloud Storage, Excel Export</Text>
+              </View>
+              <View style={styles.projectDetailRow}>
+                <Text style={styles.projectDetailLabel}>Development Period</Text>
+                <Text style={styles.projectDetailValue}>August - September 2025</Text>
+              </View>
+            </View>
+          </View> */}
+        </View>
 
         {/* Sign Out */}
         <View style={styles.section}>
@@ -366,126 +476,212 @@ const styles = StyleSheet.create({
     fontFamily: "IBM-Medium",
     color: "#000",
   },
-  editButton: {
-    backgroundColor: "#000",
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-    borderRadius: 15,
-  },
-  editButtonText: {
-    fontSize: 12,
-    fontFamily: "IBM-Regular",
-    color: "#FFFFFF",
-  },
-  verifiedBadge: {
-    backgroundColor: "#E8F5E8",
-    paddingHorizontal: 12,
-    paddingVertical: 4,
-    borderRadius: 12,
-  },
-  verifiedText: {
-    fontSize: 12,
-    fontFamily: "IBM-Regular",
-    color: "#000",
-  },
-  professionalContainer: {
-    flexDirection: "row",
-    gap: 12,
-  },
-  professionalCard: {
-    flex: 1,
+  // Version Card Styles
+  versionCard: {
     backgroundColor: "#F6EFEF",
     borderRadius: 16,
-    padding: 16,
-    alignItems: "center",
+    padding: 15,
     borderColor: "#0000002b",
     borderWidth: 2,
   },
-  professionalIcon: {
-    fontSize: 28,
+  versionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 16,
+  },
+  appIconContainer: {
+    width: 50,
+    height: 50,
+    borderRadius: 12,
+    backgroundColor: "#4A90E2",
+    justifyContent: "center",
+    alignItems: "center",
+    marginRight: 16,
+  },
+  appIcon: {
+    fontSize: 24,
+  },
+  versionInfo: {
+    flex: 1,
+  },
+  appName: {
+    fontSize: 18,
+    fontFamily: "IBM-Bold",
+    color: "#000",
+    marginBottom: 2,
+  },
+  versionNumber: {
+    fontSize: 14,
+    fontFamily: "IBM-Medium",
+    color: "#4A90E2",
+    marginBottom: 2,
+  },
+  buildInfo: {
+    fontSize: 12,
+    fontFamily: "IBM-Regular",
+    color: "#666",
+  },
+  versionDetails: {
+    borderTopWidth: 1,
+    borderTopColor: "#0000001a",
+    paddingTop: 16,
+  },
+  versionDetailRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
     marginBottom: 8,
   },
-  professionalTitle: {
+  versionDetailLabel: {
+    fontSize: 14,
+    fontFamily: "IBM-Regular",
+    color: "#666",
+  },
+  versionDetailValue: {
     fontSize: 14,
     fontFamily: "IBM-Medium",
     color: "#000",
-    marginBottom: 4,
+    textAlign: "right",
+    flex: 1,
+    marginLeft: 16,
   },
-  professionalValue: {
-    fontSize: 12,
-    fontFamily: "IBM-Regular",
-    color: "#666",
-    textAlign: "center",
+  // About Card Styles
+  aboutCard: {
+    backgroundColor: "#F0F9FF",
+    borderRadius: 16,
+    padding: 20,
+    marginBottom: 16,
+    borderColor: "#0000001a",
+    borderWidth: 1,
+  },
+  aboutHeader: {
+    flexDirection: "row",
+    alignItems: "center",
     marginBottom: 12,
   },
-  updateButton: {
-    backgroundColor: "#000",
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-    borderRadius: 15,
+  aboutIcon: {
+    fontSize: 24,
+    marginRight: 12,
   },
-  updateButtonText: {
-    fontSize: 12,
-    fontFamily: "IBM-Regular",
-    color: "#FFFFFF",
-  },
-  statsContainer: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  statCard: {
-    flex: 1,
-    backgroundColor: "#F6EFEF",
-    borderRadius: 16,
-    paddingVertical: 20,
-    alignItems: "center",
-    borderColor: "#0000002b",
-    borderWidth: 2,
-  },
-  statNumber: {
-    fontSize: 28,
+  aboutTitle: {
+    fontSize: 18,
     fontFamily: "IBM-Bold",
-    color: "#FF6B47",
-    marginBottom: 4,
+    color: "#000",
   },
-  statLabel: {
-    fontSize: 12,
+  aboutDescription: {
+    fontSize: 14,
     fontFamily: "IBM-Regular",
     color: "#666",
-    textAlign: "center",
+    lineHeight: 20,
   },
-  settingsContainer: {
-    backgroundColor: "#F6EFEF",
-    borderRadius: 16,
-    borderColor: "#0000002b",
-    borderWidth: 2,
-    overflow: "hidden",
+  // Developers Section
+  developersSection: {
+    marginBottom: 16,
   },
-  settingItem: {
+  developersTitle: {
+    fontSize: 16,
+    fontFamily: "IBM-Bold",
+    color: "#000",
+    marginBottom: 12,
+  },
+  developerCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 8,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: "#0000001a",
+    borderColor: "#0000001a",
+    borderWidth: 1,
+  
   },
-  settingLeft: {
+  developerLeft: {
     flexDirection: "row",
     alignItems: "center",
+    flex: 1,
   },
-  settingIcon: {
-    fontSize: 18,
+  developerAvatar: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "#4A90E2",
+    justifyContent: "center",
+    alignItems: "center",
     marginRight: 12,
   },
-  settingTitle: {
-    fontSize: 16,
+  developerInitials: {
+    fontSize: 14,
+    fontFamily: "IBM-Bold",
+    color: "#FFFFFF",
+  },
+  developerInfo: {
+    flex: 1,
+  },
+  developerName: {
+    fontSize: 14,
     fontFamily: "IBM-Medium",
     color: "#000",
+    marginBottom: 2,
   },
-  settingArrow: {
-    fontSize: 16,
+  developerRole: {
+    fontSize: 12,
     fontFamily: "IBM-Regular",
     color: "#666",
+  },
+  developerRight: {
+    padding: 8,
+  },
+  // Project Card Styles
+  projectCard: {
+    backgroundColor: "#E8F5E8",
+    borderRadius: 16,
+    padding: 20,
+    borderColor: "#0000001a",
+    borderWidth: 1,
+  },
+  projectHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginBottom: 16,
+  },
+  projectIcon: {
+    fontSize: 24,
+    marginRight: 12,
+  },
+  projectInfo: {
+    flex: 1,
+  },
+  projectTitle: {
+    fontSize: 18,
+    fontFamily: "IBM-Bold",
+    color: "#000",
+    marginBottom: 2,
+  },
+  projectSubtitle: {
+    fontSize: 14,
+    fontFamily: "IBM-Regular",
+    color: "#666",
+  },
+  projectDetails: {
+    borderTopWidth: 1,
+    borderTopColor: "#0000001a",
+    paddingTop: 16,
+  },
+  projectDetailRow: {
+    marginBottom: 12,
+  },
+  projectDetailLabel: {
+    fontSize: 12,
+    fontFamily: "IBM-Regular",
+    color: "#666",
+    marginBottom: 4,
+  },
+  projectDetailValue: {
+    fontSize: 14,
+    fontFamily: "IBM-Medium",
+    color: "#000",
+    lineHeight: 18,
   },
   signOutButton: {
     backgroundColor: "#FF6B47",
@@ -498,12 +694,6 @@ const styles = StyleSheet.create({
     fontFamily: "IBM-Bold",
     color: "#FFFFFF",
   },
-  //  backButton: {
-  //   position: "absolute",
-  //   left: 0,
-  //   top: 20,
-  //   zIndex: 1,
-  // },
   backButtonCircle: {
     width: 40,
     height: 40,

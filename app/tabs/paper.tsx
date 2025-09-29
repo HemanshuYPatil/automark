@@ -36,7 +36,7 @@ const { width, height } = Dimensions.get("window");
 
 // OpenRouter API Configuration
 const OPENROUTER_API_KEY =
-  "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";
+  process.env.OPEN_ROUTER;
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions";
 
 interface Module {

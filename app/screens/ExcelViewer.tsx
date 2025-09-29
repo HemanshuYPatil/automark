@@ -10,6 +10,8 @@ import {
   ScrollView,
   ActivityIndicator,
   useWindowDimensions,
+  TextInput,
+  Modal,
 } from 'react-native';
 import { Octicons } from '@expo/vector-icons';
 import * as Sharing from 'expo-sharing';
@@ -25,6 +27,7 @@ import {
   deleteObject,
   getDownloadURL,
   getBlob,
+  uploadBytes,
 } from 'firebase/storage';
 import { auth } from '../../db/firebase';
 
@@ -54,6 +57,15 @@ export default function FirebaseExcelViewer() {
     created: '',
   });
   const [downloadProgress, setDownloadProgress] = useState(0);
+
+  // Editing states
+  const [isEditing, setIsEditing] = useState(false);
+  const [editingFileName, setEditingFileName] = useState(false);
+  const [newFileName, setNewFileName] = useState('');
+  const [editingCell, setEditingCell] = useState<{rowIndex: number, columnKey: string} | null>(null);
+  const [editingValue, setEditingValue] = useState('');
+  const [hasChanges, setHasChanges] = useState(false);
+  const [showEditModal, setShowEditModal] = useState(false);
 
   const windowWidth = useWindowDimensions().width;
 
@@ -95,6 +107,7 @@ export default function FirebaseExcelViewer() {
     if (params.fileName) {
       const nameWithoutExt = params.fileName.replace('.xlsx', '');
       setOriginalFileName(nameWithoutExt);
+      setNewFileName(nameWithoutExt);
     }
     
     if (params.fileSize) {
@@ -157,7 +170,7 @@ export default function FirebaseExcelViewer() {
     }
   };
 
-  // Method 1: Direct Cloud Storage reference (recommended)
+  // Load Firebase Excel data (existing methods remain the same)
   const loadFirebaseExcelDataDirect = async () => {
     try {
       console.log('📥 Loading Excel file directly from Cloud Storage...');
@@ -166,19 +179,16 @@ export default function FirebaseExcelViewer() {
         throw new Error('User not authenticated. Please log in first.');
       }
 
-      // Get direct reference to the file
       const storage = getStorage();
       const fileRef = ref(storage, `excel-files/${params.fileName}`);
       
       console.log('📁 File reference:', `excel-files/${params.fileName}`);
       setDownloadProgress(25);
 
-      // Get fresh download URL with authentication
       const freshDownloadURL = await getDownloadURL(fileRef);
       console.log('🔗 Fresh download URL obtained');
       setDownloadProgress(50);
 
-      // Download with proper headers
       const response = await fetch(freshDownloadURL, {
         method: 'GET',
         headers: {
@@ -195,14 +205,12 @@ export default function FirebaseExcelViewer() {
       const arrayBuffer = await response.arrayBuffer();
       console.log(`✅ Downloaded ${arrayBuffer.byteLength} bytes`);
 
-      // Process Excel data
       await processExcelData(arrayBuffer);
       setDownloadProgress(100);
 
     } catch (err: any) {
       console.error('❌ Direct Firebase download error:', err);
       
-      // Fallback to alternative methods
       if (err.message.includes('400') || err.message.includes('403')) {
         console.log('🔄 Trying alternative download method...');
         await loadFirebaseExcelDataAlternative();
@@ -212,7 +220,6 @@ export default function FirebaseExcelViewer() {
     }
   };
 
-  // Method 2: Alternative download using getBlob
   const loadFirebaseExcelDataAlternative = async () => {
     try {
       console.log('📥 Using alternative Firebase download method...');
@@ -220,7 +227,6 @@ export default function FirebaseExcelViewer() {
       const storage = getStorage();
       const fileRef = ref(storage, `excel-files/${params.fileName}`);
       
-      // Use getBlob instead of fetch
       const blob = await getBlob(fileRef);
       console.log(`✅ Got blob: ${blob.size} bytes`);
       
@@ -230,13 +236,11 @@ export default function FirebaseExcelViewer() {
     } catch (err: any) {
       console.error('❌ Alternative download error:', err);
       
-      // Fallback to XMLHttpRequest method
       console.log('🔄 Trying XMLHttpRequest method...');
       await loadFirebaseExcelDataXHR();
     }
   };
 
-  // Method 3: XMLHttpRequest fallback
   const loadFirebaseExcelDataXHR = async () => {
     try {
       console.log('📥 Using XMLHttpRequest download method...');
@@ -255,7 +259,6 @@ export default function FirebaseExcelViewer() {
         xhr.onerror = () => reject(new Error('Network error'));
         xhr.responseType = 'arraybuffer';
         
-        // Use original download URL as last resort
         xhr.open('GET', params.downloadURL, true);
         xhr.setRequestHeader('Cache-Control', 'no-cache');
         xhr.send();
@@ -270,21 +273,18 @@ export default function FirebaseExcelViewer() {
     }
   };
 
-  // Main loading function with fallback chain
   const loadFirebaseExcelData = async () => {
     try {
       setLoading(true);
       setError(null);
       setDownloadProgress(0);
 
-      // Try direct Firebase method first
       await loadFirebaseExcelDataDirect();
 
     } catch (err: any) {
       console.error('❌ Error loading Firebase Excel data:', err);
       setError(err.message);
       
-      // Show user-friendly error message
       let errorMessage = 'Failed to load Excel file from Cloud Storage.';
       
       if (err.message.includes('400')) {
@@ -306,6 +306,163 @@ export default function FirebaseExcelViewer() {
     }
   };
 
+  // Edit functions
+  const handleCellEdit = (rowIndex: number, columnKey: string, currentValue: string) => {
+    setEditingCell({ rowIndex, columnKey });
+    setEditingValue(currentValue);
+    setShowEditModal(true);
+  };
+
+  const saveCellEdit = () => {
+    if (editingCell) {
+      const newData = [...excelData];
+      newData[editingCell.rowIndex][editingCell.columnKey] = editingValue;
+      setExcelData(newData);
+      setHasChanges(true);
+      setEditingCell(null);
+      setEditingValue('');
+      setShowEditModal(false);
+    }
+  };
+
+  const cancelCellEdit = () => {
+    setEditingCell(null);
+    setEditingValue('');
+    setShowEditModal(false);
+  };
+
+  const addNewRow = () => {
+    const newRow: Record<string, any> = {};
+    columns.forEach(col => {
+      newRow[col.key] = '';
+    });
+    setExcelData([...excelData, newRow]);
+    setHasChanges(true);
+  };
+
+  const deleteRow = (rowIndex: number) => {
+    Alert.alert(
+      'Delete Row',
+      'Are you sure you want to delete this row?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            const newData = excelData.filter((_, index) => index !== rowIndex);
+            setExcelData(newData);
+            setHasChanges(true);
+          },
+        },
+      ]
+    );
+  };
+
+  const saveChangesToFirebase = async () => {
+    try {
+      setLoading(true);
+      console.log('💾 Saving changes to Firebase...');
+
+      // Create new workbook with updated data
+      const workbook = XLSX.utils.book_new();
+      const worksheet = XLSX.utils.json_to_sheet(excelData);
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Sheet1');
+
+      // Generate Excel file
+      const excelBuffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+
+      // Create blob using XMLHttpRequest pattern
+      const tempUri = `${FileSystem.documentDirectory}temp_updated_${params.fileName}`;
+      const base64Data = Buffer.from(excelBuffer).toString('base64');
+      
+      await FileSystem.writeAsStringAsync(tempUri, base64Data, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.onload = () => resolve(xhr.response);
+        xhr.onerror = () => reject(new Error('Failed to create blob'));
+        xhr.responseType = 'blob';
+        xhr.open('GET', tempUri, true);
+        xhr.send();
+      });
+
+      // Upload to Firebase
+      const storage = getStorage();
+      let finalFileName = params.fileName;
+
+      // Handle filename change
+      if (newFileName !== originalFileName) {
+        const sanitizedName = newFileName.trim()
+          .replace(/[^a-zA-Z0-9\s_-]/g, '')
+          .replace(/\s+/g, '_')
+          .substring(0, 50);
+        
+        finalFileName = `${sanitizedName}.xlsx`;
+        
+        // Delete old file
+        try {
+          const oldFileRef = ref(storage, `excel-files/${params.fileName}`);
+          await deleteObject(oldFileRef);
+        } catch (error) {
+          console.log('Old file deletion failed, but continuing...');
+        }
+      }
+
+      const fileRef = ref(storage, `excel-files/${finalFileName}`);
+      await uploadBytes(fileRef, blob);
+
+      // Clean up
+      blob.close && blob.close();
+      await FileSystem.deleteAsync(tempUri, { idempotent: true });
+
+      setHasChanges(false);
+      setIsEditing(false);
+      setOriginalFileName(newFileName);
+
+      Alert.alert(
+        'Success!',
+        `Changes saved to Firebase Storage successfully!${finalFileName !== params.fileName ? `\nFile renamed to: ${finalFileName}` : ''}`,
+        [
+          { text: 'OK', onPress: () => {
+            // Update params if filename changed
+            if (finalFileName !== params.fileName) {
+              router.setParams({ fileName: finalFileName });
+            }
+          }}
+        ]
+      );
+
+    } catch (error) {
+      console.error('❌ Error saving changes:', error);
+      Alert.alert('Error', 'Failed to save changes to Firebase Storage');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const discardChanges = () => {
+    Alert.alert(
+      'Discard Changes',
+      'Are you sure you want to discard all changes? This action cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Discard',
+          style: 'destructive',
+          onPress: () => {
+            setIsEditing(false);
+            setHasChanges(false);
+            setNewFileName(originalFileName);
+            loadFirebaseExcelData(); // Reload original data
+          },
+        },
+      ]
+    );
+  };
+
   const handleDownload = async () => {
     try {
       Alert.alert(
@@ -319,7 +476,6 @@ export default function FirebaseExcelViewer() {
               try {
                 setLoading(true);
                 
-                // Use the same download logic but save locally
                 const storage = getStorage();
                 const fileRef = ref(storage, `excel-files/${params.fileName}`);
                 const blob = await getBlob(fileRef);
@@ -437,19 +593,56 @@ export default function FirebaseExcelViewer() {
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
       <View style={styles.header}>
-        <TouchableOpacity style={styles.backButton} onPress={() => router.back()}>
+        <TouchableOpacity style={styles.backButton} onPress={() => {
+          if (hasChanges) {
+            Alert.alert(
+              'Unsaved Changes',
+              'You have unsaved changes. What would you like to do?',
+              [
+                { text: 'Discard', style: 'destructive', onPress: () => router.back() },
+                { text: 'Save & Exit', onPress: () => saveChangesToFirebase().then(() => router.back()) },
+                { text: 'Cancel', style: 'cancel' }
+              ]
+            );
+          } else {
+            router.back();
+          }
+        }}>
           <View style={styles.backButtonCircle}>
             <Octicons name="arrow-left" size={20} color="#000" />
           </View>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Preview</Text>
+        <Text style={styles.headerTitle}>
+          {isEditing ? 'Editing' : 'Preview'}
+          {hasChanges && ' *'}
+        </Text>
         <View style={styles.headerActions}>
-          <TouchableOpacity style={styles.actionButton} onPress={handleDownload}>
-            <Octicons name="download" size={18} color="#4A90E2" />
-          </TouchableOpacity>
-          <TouchableOpacity style={styles.actionButton} onPress={handleDelete}>
-            <Octicons name="trash" size={18} color="#FF6B47" />
-          </TouchableOpacity>
+          {!isEditing ? (
+            <>
+              <TouchableOpacity style={styles.actionButton} onPress={() => setIsEditing(true)}>
+                <Octicons name="pencil" size={18} color="#4A90E2" />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.actionButton} onPress={handleDownload}>
+                <Octicons name="download" size={18} color="#4A90E2" />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.actionButton} onPress={handleDelete}>
+                <Octicons name="trash" size={18} color="#FF6B47" />
+              </TouchableOpacity>
+            </>
+          ) : (
+            <>
+              <TouchableOpacity 
+                style={[styles.actionButton, hasChanges && styles.saveButton]} 
+                onPress={saveChangesToFirebase}
+                disabled={!hasChanges}
+              >
+                <Octicons name="check" size={18} color={hasChanges ? "#FFF" : "#999"} />
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.actionButton} onPress={discardChanges}>
+                <Octicons name="x" size={18} color="#FF6B47" />
+              </TouchableOpacity>
+            </>
+          )}
         </View>
       </View>
       
@@ -464,7 +657,30 @@ export default function FirebaseExcelViewer() {
             <View style={styles.fileIcon}>
               <Octicons name="cloud" size={32} color="#FFFFFF" />
             </View>
-            <Text style={styles.fileName}>{originalFileName}</Text>
+            {editingFileName ? (
+              <TextInput
+                style={styles.fileNameInput}
+                value={newFileName}
+                onChangeText={(text) => {
+                  setNewFileName(text);
+                  setHasChanges(true);
+                }}
+                onBlur={() => setEditingFileName(false)}
+                onSubmitEditing={() => setEditingFileName(false)}
+                autoFocus
+                selectTextOnFocus
+                placeholder="Enter file name"
+                placeholderTextColor="#999"
+              />
+            ) : (
+              <TouchableOpacity 
+                onPress={() => isEditing && setEditingFileName(true)}
+                disabled={!isEditing}
+              >
+                <Text style={styles.fileName}>{newFileName}</Text>
+                {isEditing && <Text style={styles.editHint}>(Tap to edit)</Text>}
+              </TouchableOpacity>
+            )}
             <Text style={styles.fileSubtitle}>Cloud Storage</Text>
             <View style={styles.fileBadge}>
               <Text style={styles.fileBadgeText}>Excel File (.xlsx)</Text>
@@ -476,6 +692,12 @@ export default function FirebaseExcelViewer() {
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>File Statistics</Text>
+            {isEditing && (
+              <TouchableOpacity style={styles.addRowButton} onPress={addNewRow}>
+                <Octicons name="plus" size={16} color="#4A90E2" />
+                <Text style={styles.addRowText}>Add Row</Text>
+              </TouchableOpacity>
+            )}
           </View>
           <View style={styles.statsContainer}>
             <View style={styles.statCard}>
@@ -495,10 +717,12 @@ export default function FirebaseExcelViewer() {
           </View>
         </View>
 
-        {/* Data Preview */}
+        {/* Data Preview/Editor */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Data Preview</Text>
+            <Text style={styles.sectionTitle}>
+              {isEditing ? 'Edit Data' : 'Data Preview'}
+            </Text>
           </View>
           {!!error ? (
             <View style={styles.emptyState}>
@@ -523,6 +747,7 @@ export default function FirebaseExcelViewer() {
               <ScrollView horizontal showsHorizontalScrollIndicator={true} style={styles.horizontalScroll}>
                 <View style={styles.table}>
                   <View style={styles.tableRow}>
+                    {isEditing && <View style={[styles.tableCell, styles.headerCell, { width: 50 }]} />}
                     {updatedColumns.map((col, index) => (
                       <View
                         key={index}
@@ -542,15 +767,27 @@ export default function FirebaseExcelViewer() {
                         rowIndex % 2 === 1 && styles.alternateRow,
                       ]}
                     >
+                      {isEditing && (
+                        <View style={[styles.tableCell, { width: 50 }]}>
+                          <TouchableOpacity 
+                            style={styles.deleteRowButton}
+                            onPress={() => deleteRow(rowIndex)}
+                          >
+                            <Octicons name="trash" size={14} color="#FF6B47" />
+                          </TouchableOpacity>
+                        </View>
+                      )}
                       {updatedColumns.map((col, cellIndex) => (
-                        <View
+                        <TouchableOpacity
                           key={cellIndex}
                           style={[styles.tableCell, { width: col.width }]}
+                          onPress={() => isEditing && handleCellEdit(rowIndex, col.key, row[col.key] || '')}
+                          disabled={!isEditing}
                         >
-                          <Text style={styles.cellText} numberOfLines={2}>
+                          <Text style={[styles.cellText, isEditing && styles.editableCellText]} numberOfLines={2}>
                             {typeof row[col.key] === 'undefined' ? '' : row[col.key]}
                           </Text>
-                        </View>
+                        </TouchableOpacity>
                       ))}
                     </View>
                   ))}
@@ -636,6 +873,41 @@ export default function FirebaseExcelViewer() {
           </View>
         </View>
       </ScrollView>
+
+      {/* Cell Edit Modal */}
+      <Modal
+        visible={showEditModal}
+        transparent={true}
+        animationType="slide"
+        onRequestClose={cancelCellEdit}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.editModal}>
+            <View style={styles.editModalHeader}>
+              <Text style={styles.editModalTitle}>Edit Cell</Text>
+              <TouchableOpacity onPress={cancelCellEdit}>
+                <Octicons name="x" size={20} color="#666" />
+              </TouchableOpacity>
+            </View>
+            <TextInput
+              style={styles.editModalInput}
+              value={editingValue}
+              onChangeText={setEditingValue}
+              placeholder="Enter value"
+              multiline
+              autoFocus
+            />
+            <View style={styles.editModalActions}>
+              <TouchableOpacity style={styles.editModalCancel} onPress={cancelCellEdit}>
+                <Text style={styles.editModalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.editModalSave} onPress={saveCellEdit}>
+                <Text style={styles.editModalSaveText}>Save</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -701,7 +973,7 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     gap: 8,
-    width: 100,
+    width: 130,
     justifyContent: 'flex-end',
   },
   actionButton: {
@@ -713,6 +985,10 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  saveButton: {
+    backgroundColor: '#4A90E2',
+    borderColor: '#4A90E2',
   },
   content: {
     flex: 1,
@@ -748,6 +1024,24 @@ const styles = StyleSheet.create({
     marginBottom: 4,
     textAlign: 'center',
   },
+  fileNameInput: {
+    fontSize: 24,
+    fontFamily: 'IBM-Bold',
+    color: '#000',
+    textAlign: 'center',
+    borderBottomWidth: 2,
+    borderBottomColor: '#4A90E2',
+    paddingVertical: 4,
+    marginBottom: 8,
+    minWidth: 200,
+  },
+  editHint: {
+    fontSize: 12,
+    fontFamily: 'IBM-Regular',
+    color: '#4A90E2',
+    textAlign: 'center',
+    marginBottom: 8,
+  },
   fileSubtitle: {
     fontSize: 16,
     fontFamily: 'IBM-Regular',
@@ -769,12 +1063,29 @@ const styles = StyleSheet.create({
     color: '#000',
   },
   sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 16,
   },
   sectionTitle: {
     fontSize: 20,
     fontFamily: 'IBM-Bold',
     color: '#000',
+  },
+  addRowButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F0F9FF',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 15,
+    gap: 4,
+  },
+  addRowText: {
+    fontSize: 12,
+    fontFamily: 'IBM-Medium',
+    color: '#4A90E2',
   },
   statsContainer: {
     flexDirection: 'row',
@@ -847,6 +1158,17 @@ const styles = StyleSheet.create({
     fontFamily: 'IBM-Regular',
     lineHeight: 18,
     color: '#333',
+  },
+  editableCellText: {
+    backgroundColor: '#F8F9FA',
+    borderRadius: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 2,
+  },
+  deleteRowButton: {
+    padding: 4,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   moreRowsIndicator: {
     padding: 16,
@@ -931,5 +1253,70 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: 'IBM-Medium',
     color: '#000',
+  },
+  // Modal styles
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+  },
+  editModal: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 20,
+    padding: 20,
+    width: '100%',
+    maxWidth: 400,
+  },
+  editModalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  editModalTitle: {
+    fontSize: 18,
+    fontFamily: 'IBM-Bold',
+    color: '#000',
+  },
+  editModalInput: {
+    borderWidth: 1,
+    borderColor: '#E5E5E5',
+    borderRadius: 10,
+    padding: 12,
+    fontSize: 16,
+    fontFamily: 'IBM-Regular',
+    minHeight: 80,
+    textAlignVertical: 'top',
+    marginBottom: 20,
+  },
+  editModalActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  editModalCancel: {
+    flex: 1,
+    paddingVertical: 12,
+    alignItems: 'center',
+    borderRadius: 10,
+    backgroundColor: '#F5F5F5',
+  },
+  editModalCancelText: {
+    fontSize: 16,
+    fontFamily: 'IBM-Medium',
+    color: '#666',
+  },
+  editModalSave: {
+    flex: 1,
+    paddingVertical: 12,
+    alignItems: 'center',
+    borderRadius: 10,
+    backgroundColor: '#4A90E2',
+  },
+  editModalSaveText: {
+    fontSize: 16,
+    fontFamily: 'IBM-Medium',
+    color: '#FFFFFF',
   },
 });

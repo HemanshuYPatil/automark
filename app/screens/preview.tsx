@@ -14,19 +14,30 @@ import {
   Modal,
   FlatList,
 } from "react-native";
-import { Octicons } from '@expo/vector-icons';
-import * as FileSystem from 'expo-file-system';
-import XLSX from 'xlsx';
-import { Buffer } from 'buffer';
+import { Octicons } from "@expo/vector-icons";
+import * as FileSystem from "expo-file-system";
+import XLSX from "xlsx";
+import { Buffer } from "buffer";
 import { useLoadFonts } from "../../hooks/useLoadFonts";
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams } from "expo-router";
 import LottieView from "lottie-react-native";
 
-const { width, height } = Dimensions.get('window');
+// Firebase imports
+import {
+  getStorage,
+  ref,
+  uploadBytes,
+  getDownloadURL,
+  listAll,
+  getMetadata,
+} from "firebase/storage";
+
+const { width, height } = Dimensions.get("window");
 
 // OpenRouter API Configuration
-const OPENROUTER_API_KEY = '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';
-const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1/chat/completions';
+const OPENROUTER_API_KEY =
+  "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";
+const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions";
 
 interface ExtractedData {
   name: string;
@@ -40,11 +51,12 @@ interface ExtractedData {
   date?: string;
 }
 
-interface ExcelFile {
+interface FirebaseExcelFile {
   name: string;
-  path: string;
+  downloadURL: string;
   size: number;
-  modificationTime: number;
+  timeCreated: string;
+  fullPath: string;
 }
 
 export default function ImagePreviewScreen() {
@@ -52,19 +64,19 @@ export default function ImagePreviewScreen() {
     imageUri: string;
     fromCamera: string;
   }>();
-  
+
   const imageUri = params.imageUri;
-  const isFromCamera = params.fromCamera === 'true';
+  const isFromCamera = params.fromCamera === "true";
   const [loading, setLoading] = useState(true);
   const [processing, setProcessing] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [imageLoaded, setImageLoaded] = useState(false);
   const [extractedData, setExtractedData] = useState<ExtractedData | null>(null);
   const [showFileSelector, setShowFileSelector] = useState(false);
-  const [excelFiles, setExcelFiles] = useState<ExcelFile[]>([]);
+  const [excelFiles, setExcelFiles] = useState<FirebaseExcelFile[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const fontsLoaded = useLoadFonts();
-  
+
   // Animation values
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0.95)).current;
@@ -72,19 +84,17 @@ export default function ImagePreviewScreen() {
 
   useEffect(() => {
     if (!imageUri) {
-      console.error('No image URI provided');
-      Alert.alert(
-        'Error',
-        'No image was provided. Please try again.',
-        [{ text: 'OK', onPress: () => router.back() }]
-      );
+      console.error("No image URI provided");
+      Alert.alert("Error", "No image was provided. Please try again.", [
+        { text: "OK", onPress: () => router.back() },
+      ]);
       return;
     }
 
     if (fontsLoaded) {
       const timeout = setTimeout(() => {
         if (!imageLoaded) {
-          console.log('Image loading timeout, proceeding anyway');
+          console.log("Image loading timeout, proceeding anyway");
           setLoading(false);
         }
       }, 3000);
@@ -118,69 +128,80 @@ export default function ImagePreviewScreen() {
     }
   }, [fontsLoaded, imageLoaded, fadeAnim, scaleAnim, slideUpAnim]);
 
-  // Load Excel files from device
-  const loadExcelFiles = async () => {
+  // Load Excel files from Firebase Storage
+  const loadFirebaseExcelFiles = async () => {
     try {
       setLoadingFiles(true);
-      const documentsDir = FileSystem.documentDirectory;
-      
-      if (!documentsDir) {
-        console.log('No documents directory available');
-        return;
-      }
+      const storage = getStorage();
+      const excelFilesRef = ref(storage, "excel-files/");
 
-      const files = await FileSystem.readDirectoryAsync(documentsDir);
-      const excelFiles = files.filter(file => file.endsWith('.xlsx'));
-      
-      const fileDetails: ExcelFile[] = [];
-      
-      for (const file of excelFiles) {
-        const filePath = `${documentsDir}${file}`;
+      console.log("Loading Excel files from Firebase...");
+
+      const listResult = await listAll(excelFilesRef);
+      console.log(`Found ${listResult.items.length} files in Firebase Storage`);
+
+      const fileDetails: FirebaseExcelFile[] = [];
+
+      // Get metadata and download URLs for each file
+      for (const itemRef of listResult.items) {
         try {
-          const fileInfo = await FileSystem.getInfoAsync(filePath);
-          if (fileInfo.exists && !fileInfo.isDirectory) {
+          // Only process .xlsx files
+          if (itemRef.name.endsWith(".xlsx")) {
+            const [metadata, downloadURL] = await Promise.all([
+              getMetadata(itemRef),
+              getDownloadURL(itemRef),
+            ]);
+
             fileDetails.push({
-              name: file,
-              path: filePath,
-              size: fileInfo.size || 0,
-              modificationTime: fileInfo.modificationTime || 0,
+              name: itemRef.name,
+              downloadURL,
+              size: metadata.size,
+              timeCreated: metadata.timeCreated,
+              fullPath: itemRef.fullPath,
             });
           }
         } catch (error) {
-          console.error(`Error getting info for file ${file}:`, error);
+          console.error(`Error getting info for file ${itemRef.name}:`, error);
         }
       }
-      
-      // Sort by modification time (newest first)
-      fileDetails.sort((a, b) => b.modificationTime - a.modificationTime);
-      
+
+      // Sort by creation time (newest first)
+      fileDetails.sort(
+        (a, b) =>
+          new Date(b.timeCreated).getTime() - new Date(a.timeCreated).getTime()
+      );
+
       setExcelFiles(fileDetails);
-      console.log(`Found ${fileDetails.length} Excel files`);
+      console.log(`Processed ${fileDetails.length} Excel files from Firebase`);
     } catch (error) {
-      console.error('Error loading Excel files:', error);
+      console.error("Error loading Excel files from Firebase:", error);
+      Alert.alert(
+        "Error",
+        "Failed to load Excel files from Firebase Storage. Please check your internet connection."
+      );
     } finally {
       setLoadingFiles(false);
     }
   };
 
   const handleImageLoad = () => {
-    console.log('Image loaded successfully');
+    console.log("Image loaded successfully");
     setImageLoaded(true);
   };
 
   const handleImageError = (error: any) => {
-    console.error('Failed to load image:', imageUri, error);
+    console.error("Failed to load image:", imageUri, error);
     setImageLoaded(true);
     Alert.alert(
-      'Image Load Warning',
-      'There was an issue loading the image, but you can still proceed.',
+      "Image Load Warning",
+      "There was an issue loading the image, but you can still proceed.",
       [
         {
-          text: 'Continue',
+          text: "Continue",
           onPress: () => setLoading(false),
         },
         {
-          text: 'Go Back',
+          text: "Go Back",
           onPress: () => router.back(),
         },
       ]
@@ -190,14 +211,14 @@ export default function ImagePreviewScreen() {
   // Convert image to base64
   const convertImageToBase64 = async (uri: string): Promise<string> => {
     try {
-      console.log('Converting image to base64...');
+      console.log("Converting image to base64...");
       const base64 = await FileSystem.readAsStringAsync(uri, {
         encoding: FileSystem.EncodingType.Base64,
       });
-      console.log('Image converted to base64 successfully');
+      console.log("Image converted to base64 successfully");
       return base64;
     } catch (error) {
-      console.error('Error converting image to base64:', error);
+      console.error("Error converting image to base64:", error);
       throw error;
     }
   };
@@ -206,263 +227,337 @@ export default function ImagePreviewScreen() {
   const extractDataFromImage = async (): Promise<ExtractedData | null> => {
     try {
       setExtracting(true);
-      console.log('Starting data extraction...');
-      
-      const base64Image = await convertImageToBase64(imageUri);
-      
-      const prompt = `
-      Analyze this answer sheet image and extract the following information in JSON format:
-      {
-        "name": "student name",
-        "rollNumber": "roll number if visible",
-        "department": "department/course name", 
-        "subject": "subject name if visible",
-        "marks": "obtained marks as number",
-        "totalMarks": "total marks as number",
-        "percentage": "percentage if calculable",
-        "grade": "grade if visible",
-        "date": "date if visible"
-      }
-      
-      Look for student name, department, marks obtained, total marks, and calculate percentage.
-      Return only valid JSON format without any additional text.
-      `;
+      console.log("Starting data extraction...");
 
-      console.log('Sending request to OpenRouter...');
-      
+      const base64Image = await convertImageToBase64(imageUri);
+
+      const prompt = `
+        Analyze this answer sheet image and extract the following information in JSON format:
+        {
+          "name": "student name",
+          "rollNumber": "roll number if visible",
+          "department": "department/course name", 
+          "subject": "subject name if visible",
+          "marks": "obtained marks as number",
+          "totalMarks": "total marks as number",
+          "percentage": "percentage if calculable",
+          "grade": "grade if visible",
+          "date": "date if visible"
+        }
+        
+        Look for student name, department, marks obtained, total marks, and calculate percentage.
+        Return only valid JSON format without any additional text.
+        `;
+
+      console.log("Sending request to OpenRouter...");
+
       const response = await fetch(OPENROUTER_BASE_URL, {
-        method: 'POST',
+        method: "POST",
         headers: {
-          'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'https://your-app.com',
-          'X-Title': 'Answer Sheet Processor',
+          Authorization: `Bearer ${OPENROUTER_API_KEY}`,
+          "Content-Type": "application/json",
+          "HTTP-Referer": "https://your-app.com",
+          "X-Title": "Answer Sheet Processor",
         },
         body: JSON.stringify({
-          model: 'google/gemma-3-27b-it:free',
+          model: "google/gemma-3-27b-it:free",
           messages: [
             {
-              role: 'user',
+              role: "user",
               content: [
                 {
-                  type: 'text',
-                  text: prompt
+                  type: "text",
+                  text: prompt,
                 },
                 {
-                  type: 'image_url',
+                  type: "image_url",
                   image_url: {
-                    url: `data:image/jpeg;base64,${base64Image}`
-                  }
-                }
-              ]
-            }
+                    url: `data:image/jpeg;base64,${base64Image}`,
+                  },
+                },
+              ],
+            },
           ],
           max_tokens: 1000,
-          temperature: 0.1
-        })
+          temperature: 0.1,
+        }),
       });
 
-      console.log('Response status:', response.status);
+      console.log("Response status:", response.status);
 
       if (!response.ok) {
         const errorText = await response.text();
-        console.error('OpenRouter API error:', errorText);
-        throw new Error(`OpenRouter API error: ${response.status} - ${errorText}`);
+        console.error("OpenRouter API error:", errorText);
+        throw new Error(
+          `OpenRouter API error: ${response.status} - ${errorText}`
+        );
       }
 
       const data = await response.json();
-      console.log('API response received:', data);
-      
+      console.log("API response received:", data);
+
       const extractedText = data.choices[0]?.message?.content;
-      
+
       if (!extractedText) {
-        throw new Error('No response from OpenRouter API');
+        throw new Error("No response from OpenRouter API");
       }
 
-      console.log('Extracted text:', extractedText);
+      console.log("Extracted text:", extractedText);
 
       // Parse JSON response
       try {
         const jsonMatch = extractedText.match(/\{[\s\S]*\}/);
         if (jsonMatch) {
           const parsedData = JSON.parse(jsonMatch[0]);
-          console.log('Parsed data:', parsedData);
-          
+          console.log("Parsed data:", parsedData);
+
           const cleanedData: ExtractedData = {
-            name: parsedData.name || 'Unknown Student',
+            name: parsedData.name || "Unknown Student",
             rollNumber: parsedData.rollNumber || null,
-            department: parsedData.department || 'Unknown Department',
+            department: parsedData.department || "Unknown Department",
             subject: parsedData.subject || null,
             marks: parseFloat(parsedData.marks) || 0,
             totalMarks: parseFloat(parsedData.totalMarks) || 100,
-            percentage: parsedData.percentage ? parseFloat(parsedData.percentage) : null,
+            percentage: parsedData.percentage
+              ? parseFloat(parsedData.percentage)
+              : null,
             grade: parsedData.grade || null,
-            date: parsedData.date || new Date().toLocaleDateString()
+            date: parsedData.date || new Date().toLocaleDateString(),
           };
 
           if (!cleanedData.percentage && cleanedData.totalMarks > 0) {
-            cleanedData.percentage = Math.round((cleanedData.marks / cleanedData.totalMarks) * 100 * 100) / 100;
+            cleanedData.percentage =
+              Math.round(
+                (cleanedData.marks / cleanedData.totalMarks) * 100 * 100
+              ) / 100;
           }
 
-          console.log('Cleaned data:', cleanedData);
+          console.log("Cleaned data:", cleanedData);
           return cleanedData;
         } else {
-          throw new Error('Invalid JSON response format');
+          throw new Error("Invalid JSON response format");
         }
       } catch (parseError) {
-        console.error('JSON parsing error:', parseError);
-        throw new Error('Failed to parse extracted data');
+        console.error("JSON parsing error:", parseError);
+        throw new Error("Failed to parse extracted data");
       }
-
     } catch (error) {
-      console.error('Error extracting data:', error);
+      console.error("Error extracting data:", error);
       throw error;
     } finally {
       setExtracting(false);
     }
   };
 
-  // Export data to new Excel file
-  const exportToNewExcel = async (data: ExtractedData) => {
+  // Upload Excel file to Firebase Storage using XMLHttpRequest blob pattern (like reference code)
+  const uploadExcelToFirebase = async (base64Data: string, fileName: string) => {
     try {
-      setProcessing(true);
-      console.log('Starting Excel export...');
+      console.log('Creating temporary file and uploading to Firebase...');
 
-      const workbook = XLSX.utils.book_new();
-      
-      const excelData = [
-        {
-          'Student Name': data.name,
-          'Roll Number': data.rollNumber || 'N/A',
-          'Department': data.department,
-          'Subject': data.subject || 'N/A',
-          'Marks Obtained': data.marks,
-          'Total Marks': data.totalMarks,
-          'Percentage': data.percentage ? `${data.percentage}%` : 'N/A',
-          'Grade': data.grade || 'N/A',
-          'Date': data.date || new Date().toLocaleDateString(),
-          'Processed On': new Date().toLocaleString()
-        }
-      ];
-
-      const worksheet = XLSX.utils.json_to_sheet(excelData);
-      XLSX.utils.book_append_sheet(workbook, worksheet, 'Answer Sheet Data');
-
-      const excelBuffer = XLSX.write(workbook, { 
-        bookType: 'xlsx', 
-        type: 'array' 
-      });
-
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const fileName = `answer_sheet_${timestamp}.xlsx`;
-      const filePath = `${FileSystem.documentDirectory}${fileName}`;
-
-      const base64 = Buffer.from(excelBuffer).toString('base64');
-
-      await FileSystem.writeAsStringAsync(filePath, base64, {
+      // Create temporary file from base64
+      const tempUri = `${FileSystem.documentDirectory}temp_${fileName}`;
+      await FileSystem.writeAsStringAsync(tempUri, base64Data, {
         encoding: FileSystem.EncodingType.Base64,
       });
 
-      const fileInfo = await FileSystem.getInfoAsync(filePath);
-      
-      if (fileInfo.exists) {
-        console.log('Excel file created successfully:', filePath);
-        Alert.alert(
-          'Success!',
-          `New Excel file created successfully!\n\nData Extracted:\n• Student: ${data.name}\n• Department: ${data.department}\n• Marks: ${data.marks}/${data.totalMarks} (${data.percentage}%)`,
-          [
-            {
-              text: 'View Another',
-              onPress: () => router.replace('/tabs/scan'),
-            },
-            {
-              text: 'Done',
-              onPress: () => router.replace('/'),
-            },
-          ]
-        );
-      } else {
-        throw new Error('File was not created');
-      }
+      console.log(`Created temporary file: ${tempUri}`);
 
+      // Create blob using XMLHttpRequest (same pattern as reference code)
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.onload = function () {
+          resolve(xhr.response);
+        };
+        xhr.onerror = function (e) {
+          console.log(e);
+          reject(new TypeError("Network request failed"));
+        };
+        xhr.responseType = "blob";
+        xhr.open("GET", tempUri, true);
+        xhr.send(null);
+      });
+
+      console.log(`Blob created successfully, size: ${blob.size} bytes`);
+
+      // Upload to Firebase Storage
+      const storage = getStorage();
+      const fileRef = ref(storage, `excel-files/${fileName}`);
+      
+      console.log(`Uploading ${fileName} to Firebase Storage...`);
+      const result = await uploadBytes(fileRef, blob);
+
+      // Clean up
+      blob.close && blob.close(); // Close blob if method exists
+      await FileSystem.deleteAsync(tempUri, { idempotent: true });
+
+      // Get download URL
+      const downloadURL = await getDownloadURL(fileRef);
+      console.log(`File uploaded successfully. Download URL: ${downloadURL}`);
+      
+      return downloadURL;
     } catch (error) {
-      console.error('Excel export error:', error);
-      Alert.alert('Error', 'Failed to create new Excel file. Please try again.');
+      console.error('Firebase upload error:', error);
+      throw error;
+    }
+  };
+
+  // Download Excel file from Firebase and process it
+  const downloadAndProcessFirebaseFile = async (
+    file: FirebaseExcelFile
+  ): Promise<any[]> => {
+    try {
+      console.log(`Downloading ${file.name} from Firebase...`);
+
+      // Download the file
+      const response = await fetch(file.downloadURL);
+      const arrayBuffer = await response.arrayBuffer();
+
+      // Convert ArrayBuffer to Buffer for XLSX processing
+      const buffer = Buffer.from(arrayBuffer);
+      const workbook = XLSX.read(buffer, { type: "array" });
+
+      const firstSheetName = workbook.SheetNames[0];
+      const worksheet = workbook.Sheets[firstSheetName];
+
+      // Convert to JSON
+      const existingData = XLSX.utils.sheet_to_json(worksheet);
+      console.log(
+        `Downloaded and processed ${file.name}, found ${existingData.length} rows`
+      );
+
+      return existingData;
+    } catch (error) {
+      console.error("Error downloading/processing Firebase file:", error);
+      throw error;
+    }
+  };
+
+  // Export data to new Excel file and upload to Firebase
+  const exportToNewFirebaseExcel = async (data: ExtractedData) => {
+    try {
+      setProcessing(true);
+      console.log("Starting Firebase Excel export...");
+
+      const workbook = XLSX.utils.book_new();
+
+      const excelData = [
+        {
+          "Student Name": data.name,
+          "Roll Number": data.rollNumber || "N/A",
+          Department: data.department,
+          Subject: data.subject || "N/A",
+          "Marks Obtained": data.marks,
+          "Total Marks": data.totalMarks,
+          Percentage: data.percentage ? `${data.percentage}%` : "N/A",
+          Grade: data.grade || "N/A",
+          Date: data.date || new Date().toLocaleDateString(),
+          "Processed On": new Date().toLocaleString(),
+        },
+      ];
+
+      const worksheet = XLSX.utils.json_to_sheet(excelData);
+      XLSX.utils.book_append_sheet(workbook, worksheet, "Answer Sheet Data");
+
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const fileName = `answer_sheet_${timestamp}.xlsx`;
+
+      // Generate Excel as base64
+      const base64Excel = XLSX.write(workbook, {
+        bookType: "xlsx",
+        type: "base64",
+      });
+
+      console.log('Generated Excel file, uploading to Firebase...');
+
+      // Upload to Firebase using XMLHttpRequest blob method (like reference code)
+      const downloadURL = await uploadExcelToFirebase(base64Excel, fileName);
+
+      Alert.alert(
+        "Success!",
+        `New Excel file uploaded to Firebase successfully!\n\nData Extracted:\n• Student: ${data.name}\n• Department: ${data.department}\n• Marks: ${data.marks}/${data.totalMarks} (${data.percentage}%)\n\nFile: ${fileName}`,
+        [
+          {
+            text: "View Another",
+            onPress: () => router.replace("/tabs/scan"),
+          },
+          {
+            text: "Done",
+            onPress: () => router.replace("/"),
+          },
+        ]
+      );
+    } catch (error) {
+      console.error("Firebase Excel export error:", error);
+      Alert.alert(
+        "Error",
+        `Failed to upload Excel file to Firebase: ${error.message}`
+      );
     } finally {
       setProcessing(false);
     }
   };
 
-  // Add data to existing Excel file
-  const addToExistingExcel = async (data: ExtractedData, selectedFile: ExcelFile) => {
+  // Add data to existing Firebase Excel file
+  const addToExistingFirebaseExcel = async (
+    data: ExtractedData,
+    selectedFile: FirebaseExcelFile
+  ) => {
     try {
       setProcessing(true);
-      console.log('Adding to existing Excel file...');
+      console.log("Adding to existing Firebase Excel file...");
 
-      // Read existing file
-      const existingBase64 = await FileSystem.readAsStringAsync(selectedFile.path, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-
-      const existingBuffer = Buffer.from(existingBase64, 'base64');
-      const workbook = XLSX.read(existingBuffer, { type: 'array' });
-      
-      const firstSheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[firstSheetName];
-
-      // Convert existing data to JSON
-      const existingData = XLSX.utils.sheet_to_json(worksheet);
+      // Download and process existing file
+      const existingData = await downloadAndProcessFirebaseFile(selectedFile);
 
       // Add new data
       const newRowData = {
-        'Student Name': data.name,
-        'Roll Number': data.rollNumber || 'N/A',
-        'Department': data.department,
-        'Subject': data.subject || 'N/A',
-        'Marks Obtained': data.marks,
-        'Total Marks': data.totalMarks,
-        'Percentage': data.percentage ? `${data.percentage}%` : 'N/A',
-        'Grade': data.grade || 'N/A',
-        'Date': data.date || new Date().toLocaleDateString(),
-        'Processed On': new Date().toLocaleString()
+        "Student Name": data.name,
+        "Roll Number": data.rollNumber || "N/A",
+        Department: data.department,
+        Subject: data.subject || "N/A",
+        "Marks Obtained": data.marks,
+        "Total Marks": data.totalMarks,
+        Percentage: data.percentage ? `${data.percentage}%` : "N/A",
+        Grade: data.grade || "N/A",
+        Date: data.date || new Date().toLocaleDateString(),
+        "Processed On": new Date().toLocaleString(),
       };
 
       existingData.push(newRowData);
 
-      // Create new worksheet with updated data
+      // Create new workbook with updated data
+      const workbook = XLSX.utils.book_new();
       const newWorksheet = XLSX.utils.json_to_sheet(existingData);
-      workbook.Sheets[firstSheetName] = newWorksheet;
+      XLSX.utils.book_append_sheet(workbook, newWorksheet, "Answer Sheet Data");
 
-      // Write back to file
-      const updatedBuffer = XLSX.write(workbook, { 
-        bookType: 'xlsx', 
-        type: 'array' 
+      // Generate updated Excel as base64
+      const updatedBase64 = XLSX.write(workbook, {
+        bookType: "xlsx",
+        type: "base64",
       });
 
-      const updatedBase64 = Buffer.from(updatedBuffer).toString('base64');
+      console.log('Updated Excel file, uploading to Firebase...');
 
-      await FileSystem.writeAsStringAsync(selectedFile.path, updatedBase64, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
+      // Upload updated file to Firebase (overwrites existing)
+      await uploadExcelToFirebase(updatedBase64, selectedFile.name);
 
       Alert.alert(
-        'Success!',
-        `Data added to ${selectedFile.name}!\n\nStudent: ${data.name}\nDepartment: ${data.department}\nMarks: ${data.marks}/${data.totalMarks} (${data.percentage}%)`,
+        "Success!",
+        `Data added to ${selectedFile.name} in Firebase!\n\nStudent: ${data.name}\nDepartment: ${data.department}\nMarks: ${data.marks}/${data.totalMarks} (${data.percentage}%)`,
         [
           {
-            text: 'View Another',
-            onPress: () => router.replace('/tabs/scan'),
+            text: "View Another",
+            onPress: () => router.replace("/tabs/scan"),
           },
           {
-            text: 'Done',
-            onPress: () => router.replace('/'),
+            text: "Done",
+            onPress: () => router.replace("/"),
           },
         ]
       );
-
     } catch (error) {
-      console.error('Error adding to Excel:', error);
-      Alert.alert('Error', 'Failed to add data to existing file. Please try again.');
+      console.error("Error adding to Firebase Excel:", error);
+      Alert.alert("Error", `Failed to update Firebase file: ${error.message}`);
     } finally {
       setProcessing(false);
       setShowFileSelector(false);
@@ -472,84 +567,88 @@ export default function ImagePreviewScreen() {
   // Main processing function
   const handleProcessData = async () => {
     try {
-      console.log('Starting data processing...');
-      
+      console.log("Starting data processing...");
+
       const data = await extractDataFromImage();
-      
+
       if (data) {
-        console.log('Data extracted successfully:', data);
+        console.log("Data extracted successfully:", data);
         setExtractedData(data);
-        
+
         // Show file selection options
         Alert.alert(
-          'Data Extracted Successfully!',
+          "Data Extracted Successfully!",
           `Student: ${data.name}\nDepartment: ${data.department}\nMarks: ${data.marks}/${data.totalMarks}\nPercentage: ${data.percentage}%\n\nChoose how to save this data:`,
           [
             {
-              text: 'Cancel',
-              style: 'cancel',
+              text: "Cancel",
+              style: "cancel",
             },
             {
-              text: 'New Excel File',
-              onPress: () => exportToNewExcel(data),
+              text: "New Excel File",
+              onPress: () => exportToNewFirebaseExcel(data),
             },
             {
-              text: 'Add to Existing File',
+              text: "Add to Existing File",
               onPress: () => {
-                loadExcelFiles();
+                loadFirebaseExcelFiles();
                 setShowFileSelector(true);
               },
             },
           ]
         );
       } else {
-        Alert.alert('Error', 'No data could be extracted from the image. Please try with a clearer image.');
+        Alert.alert(
+          "Error",
+          "No data could be extracted from the image. Please try with a clearer image."
+        );
       }
     } catch (error) {
-      console.error('Processing error:', error);
+      console.error("Processing error:", error);
       Alert.alert(
-        'Processing Error', 
+        "Processing Error",
         `Failed to process the image: ${error.message}\n\nPlease check your internet connection and try again.`
       );
     }
   };
 
   const formatFileSize = (bytes: number): string => {
-    if (bytes === 0) return '0 Bytes';
+    if (bytes === 0) return "0 Bytes";
     const k = 1024;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
+    const sizes = ["Bytes", "KB", "MB", "GB"];
     const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
   };
 
-  const formatDate = (timestamp: number): string => {
-    return new Date(timestamp).toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit'
+  const formatDate = (dateString: string): string => {
+    return new Date(dateString).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
     });
   };
 
-  const renderFileItem = ({ item }: { item: ExcelFile }) => (
+  const renderFileItem = ({ item }: { item: FirebaseExcelFile }) => (
     <TouchableOpacity
       style={styles.fileItem}
       onPress={() => {
         if (extractedData) {
-          addToExistingExcel(extractedData, item);
+          addToExistingFirebaseExcel(extractedData, item);
         }
       }}
       activeOpacity={0.7}
     >
       <View style={styles.fileIconContainer}>
-        <Octicons name="file-zip" size={24} color="#00B386" />
+        <Octicons name="cloud" size={24} color="#00B386" />
       </View>
       <View style={styles.fileDetails}>
         <Text style={styles.fileNameText} numberOfLines={1}>
-          {item.name.replace('.xlsx', '')}
+          {item.name.replace(".xlsx", "")}
         </Text>
         <Text style={styles.fileMetaText}>
-          {formatFileSize(item.size)} • {formatDate(item.modificationTime)}
+          {formatFileSize(item.size)} • {formatDate(item.timeCreated)} •
+          Firebase
         </Text>
       </View>
       <Octicons name="chevron-right" size={20} color="#666" />
@@ -561,7 +660,7 @@ export default function ImagePreviewScreen() {
   };
 
   const handleClose = () => {
-    router.replace('/tabs/scan');
+    router.replace("/tabs/scan");
   };
 
   // Loading state
@@ -586,7 +685,7 @@ export default function ImagePreviewScreen() {
       <StatusBar barStyle="dark-content" backgroundColor="#FDF2F2" />
 
       {/* Header */}
-      <Animated.View 
+      <Animated.View
         style={[
           styles.header,
           {
@@ -594,19 +693,19 @@ export default function ImagePreviewScreen() {
           },
         ]}
       >
-        <TouchableOpacity 
+        <TouchableOpacity
           style={styles.backButton}
           onPress={handleClose}
           activeOpacity={0.7}
         >
           <Octicons name="arrow-left" size={24} color="#000" />
         </TouchableOpacity>
-        
+
         <Text style={styles.headerTitle}>
-          {isFromCamera ? 'Answer Sheet Captured' : 'Answer Sheet Selected'}
+          {isFromCamera ? "Answer Sheet Captured" : "Answer Sheet Selected"}
         </Text>
-        
-        <TouchableOpacity 
+
+        <TouchableOpacity
           style={styles.retakeButton}
           onPress={handleRetake}
           activeOpacity={0.7}
@@ -618,7 +717,7 @@ export default function ImagePreviewScreen() {
       {/* Main Content Area */}
       <View style={styles.mainContent}>
         {/* Image Preview */}
-        <Animated.View 
+        <Animated.View
           style={[
             styles.imageContainer,
             {
@@ -634,12 +733,12 @@ export default function ImagePreviewScreen() {
             onError={handleImageError}
             resizeMode="cover"
           />
-          
+
           {/* Status Badge */}
           <View style={styles.statusBadge}>
-            <Octicons name="check-circle" size={16} color="#A8E6A3" />
+            <Octicons name="cloud-upload" size={16} color="#A8E6A3" />
             <Text style={styles.statusText}>
-              {extractedData ? 'Data Extracted' : 'Ready for Processing'}
+              {extractedData ? "Data Extracted" : "Ready for Firebase Upload"}
             </Text>
           </View>
 
@@ -648,14 +747,14 @@ export default function ImagePreviewScreen() {
             <View style={styles.processingOverlay}>
               <ActivityIndicator size="large" color="#FFFFFF" />
               <Text style={styles.processingText}>
-                {extracting ? 'Extracting Data...' : 'Creating Excel File...'}
+                {extracting ? "Extracting Data..." : "Uploading to Firebase..."}
               </Text>
             </View>
           )}
         </Animated.View>
 
         {/* Info Text */}
-        <Animated.View 
+        <Animated.View
           style={[
             styles.infoContainer,
             {
@@ -664,18 +763,17 @@ export default function ImagePreviewScreen() {
             },
           ]}
         >
-          <Text style={styles.infoTitle}>Answer Sheet Analysis</Text>
+          <Text style={styles.infoTitle}>Firebase Answer Sheet Analysis</Text>
           <Text style={styles.infoSubtitle}>
-            {extractedData 
+            {extractedData
               ? `Extracted: ${extractedData.name} - ${extractedData.marks}/${extractedData.totalMarks} marks (${extractedData.percentage}%)`
-              : 'Tap the button below to extract student data and choose where to save it.'
-            }
+              : "Tap the button below to extract student data and save it to Firebase Storage."}
           </Text>
         </Animated.View>
       </View>
 
       {/* Bottom Action Card */}
-      <Animated.View 
+      <Animated.View
         style={[
           styles.bottomCard,
           {
@@ -685,23 +783,27 @@ export default function ImagePreviewScreen() {
         ]}
       >
         <View style={styles.primaryActions}>
-          <TouchableOpacity 
+          <TouchableOpacity
             style={[
-              styles.primaryButton, 
+              styles.primaryButton,
               styles.analyzeButton,
-              (extracting || processing) && styles.disabledButton
+              (extracting || processing) && styles.disabledButton,
             ]}
             onPress={handleProcessData}
             activeOpacity={0.8}
             disabled={extracting || processing}
           >
-            {(extracting || processing) ? (
+            {extracting || processing ? (
               <ActivityIndicator size="small" color="#FFF" />
             ) : (
-              <Octicons name="download" size={20} color="#FFF" />
+              <Octicons name="cloud-upload" size={20} color="#FFF" />
             )}
             <Text style={styles.primaryButtonText}>
-              {extracting ? 'Extracting...' : processing ? 'Saving...' : 'Extract & Save to Excel'}
+              {extracting
+                ? "Extracting..."
+                : processing
+                ? "Uploading..."
+                : "Extract & Save to Firebase"}
             </Text>
           </TouchableOpacity>
         </View>
@@ -722,46 +824,51 @@ export default function ImagePreviewScreen() {
             >
               <Octicons name="x" size={24} color="#000" />
             </TouchableOpacity>
-            <Text style={styles.modalTitle}>Select Excel File</Text>
+            <Text style={styles.modalTitle}>Select Firebase Excel File</Text>
             <View style={styles.modalSpacer} />
           </View>
 
           <View style={styles.modalContent}>
             <Text style={styles.modalSubtitle}>
-              Choose an existing Excel file to add this student's data
+              Choose an existing Excel file from Firebase Storage to add this
+              student's data
             </Text>
 
             {loadingFiles ? (
               <View style={styles.modalLoading}>
                 <ActivityIndicator size="large" color="#000" />
-                <Text style={styles.modalLoadingText}>Loading files...</Text>
+                <Text style={styles.modalLoadingText}>
+                  Loading files from Firebase...
+                </Text>
               </View>
             ) : excelFiles.length > 0 ? (
               <FlatList
                 data={excelFiles}
                 renderItem={renderFileItem}
-                keyExtractor={(item) => item.path}
+                keyExtractor={(item) => item.fullPath}
                 style={styles.filesList}
                 showsVerticalScrollIndicator={false}
               />
             ) : (
               <View style={styles.emptyFilesState}>
-                <Octicons name="file" size={48} color="#CCC" />
+                <Octicons name="cloud" size={48} color="#CCC" />
                 <Text style={styles.emptyFilesTitle}>No Excel Files Found</Text>
                 <Text style={styles.emptyFilesText}>
-                  Create a new Excel file instead
+                  Create a new Excel file in Firebase instead
                 </Text>
                 <TouchableOpacity
                   style={styles.createNewButton}
                   onPress={() => {
                     setShowFileSelector(false);
                     if (extractedData) {
-                      exportToNewExcel(extractedData);
+                      exportToNewFirebaseExcel(extractedData);
                     }
                   }}
                 >
                   <Octicons name="plus" size={20} color="#FFF" />
-                  <Text style={styles.createNewButtonText}>Create New File</Text>
+                  <Text style={styles.createNewButtonText}>
+                    Create New Firebase File
+                  </Text>
                 </TouchableOpacity>
               </View>
             )}
@@ -772,7 +879,7 @@ export default function ImagePreviewScreen() {
   );
 }
 
-// Extended styles with modal and file selection components
+// Styles remain exactly the same as before
 const styles = StyleSheet.create({
   container: {
     flex: 1,

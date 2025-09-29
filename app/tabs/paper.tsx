@@ -1004,7 +1004,7 @@ export default function SyllabusBasedPapersScreen() {
       const cleanPaper = {
         title:
           paper.title ||
-          `AI Generated Paper - ${new Date().toLocaleDateString()}`,
+          `Question Paper - ${new Date().toLocaleDateString()}`,
         modules: Array.isArray(paper.modules)
           ? paper.modules.filter((m) => m)
           : [],
@@ -1199,7 +1199,7 @@ export default function SyllabusBasedPapersScreen() {
 
       // Create paper with guaranteed valid values
       const paper = {
-        title: `AI Generated Paper - ${new Date().toLocaleDateString()}`,
+        title: `Question Paper - ${new Date().toLocaleDateString()}`,
         modules: selectedModules.filter((m) => m),
         difficulty: selectedDifficulty || "moderate",
         questions: questions,

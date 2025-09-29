@@ -12,7 +12,6 @@ import {
   Alert,
 } from "react-native";
 import { Octicons } from "@expo/vector-icons";
-import * as FileSystem from "expo-file-system";
 import { useLoadFonts } from "../../hooks/useLoadFonts";
 import { InfoModal } from "../../components/modal";
 import { onAuthStateChanged, User } from "firebase/auth";
@@ -20,19 +19,31 @@ import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "../../db/firebase";
 import { router } from "expo-router";
 
+// Firebase Storage imports
+import {
+  getStorage,
+  ref,
+  listAll,
+  getMetadata,
+  getDownloadURL,
+  deleteObject,
+} from "firebase/storage";
+
 interface UserData {
   fullName: string;
   email: string;
   createdAt: string;
   uid: string;
+  userType?: string;
 }
 
-interface ExcelFile {
+interface FirebaseExcelFile {
   name: string;
-  path: string;
+  downloadURL: string;
   size: number;
-  modificationTime: number;
-  uri: string;
+  timeCreated: string;
+  fullPath: string;
+  ref: any; // Firebase storage reference for operations
 }
 
 export default function Homescreen() {
@@ -40,7 +51,7 @@ export default function Homescreen() {
   const [user, setUser] = useState<User | null>(null);
   const [userData, setUserData] = useState<UserData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [excelFiles, setExcelFiles] = useState<ExcelFile[]>([]);
+  const [excelFiles, setExcelFiles] = useState<FirebaseExcelFile[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const fontsLoaded = useLoadFonts();
 
@@ -89,55 +100,64 @@ export default function Homescreen() {
     return () => unsubscribe();
   }, []);
 
-  // Load Excel files from device
+  // Load Excel files from Firebase Storage
   useEffect(() => {
-    if (!loading) {
-      loadExcelFiles();
+    if (!loading && user) {
+      loadFirebaseExcelFiles();
     }
-  }, [loading]);
+  }, [loading, user]);
 
-  const loadExcelFiles = async () => {
-
-  
+  const loadFirebaseExcelFiles = async () => {
     try {
       setLoadingFiles(true);
-      const documentsDir = FileSystem.documentDirectory;
+      console.log("🔄 Loading Excel files from Firebase Storage...");
 
-      if (!documentsDir) {
-        console.log("No documents directory available");
-        return;
-      }
+      const storage = getStorage();
+      const excelFilesRef = ref(storage, "excel-files/");
 
-      const files = await FileSystem.readDirectoryAsync(documentsDir);
-      const excelFiles = files.filter((file) => file.endsWith(".xlsx"));
+      const listResult = await listAll(excelFilesRef);
+      console.log(`📁 Found ${listResult.items.length} files in Firebase Storage`);
 
-      const fileDetails: ExcelFile[] = [];
+      const fileDetails: FirebaseExcelFile[] = [];
 
-      for (const file of excelFiles) {
-        const filePath = `${documentsDir}${file}`;
+      // Get metadata and download URLs for each file
+      for (const itemRef of listResult.items) {
         try {
-          const fileInfo = await FileSystem.getInfoAsync(filePath);
-          if (fileInfo.exists && !fileInfo.isDirectory) {
+          // Only process .xlsx files
+          if (itemRef.name.endsWith(".xlsx")) {
+            const [metadata, downloadURL] = await Promise.all([
+              getMetadata(itemRef),
+              getDownloadURL(itemRef),
+            ]);
+
             fileDetails.push({
-              name: file,
-              path: filePath,
-              size: fileInfo.size || 0,
-              modificationTime: fileInfo.modificationTime || 0,
-              uri: filePath,
+              name: itemRef.name,
+              downloadURL,
+              size: metadata.size,
+              timeCreated: metadata.timeCreated,
+              fullPath: itemRef.fullPath,
+              ref: itemRef, // Store reference for operations like delete
             });
           }
         } catch (error) {
-          console.error(`Error getting info for file ${file}:`, error);
+          console.error(`❌ Error getting info for file ${itemRef.name}:`, error);
         }
       }
 
-      // Sort by modification time (newest first)
-      fileDetails.sort((a, b) => b.modificationTime - a.modificationTime);
+      // Sort by creation time (newest first)
+      fileDetails.sort(
+        (a, b) =>
+          new Date(b.timeCreated).getTime() - new Date(a.timeCreated).getTime()
+      );
 
       setExcelFiles(fileDetails);
-      console.log(`Found ${fileDetails.length} Excel files`);
+      console.log(`✅ Loaded ${fileDetails.length} Excel files from Firebase`);
     } catch (error) {
-      console.error("Error loading Excel files:", error);
+      console.error("❌ Error loading Excel files from Firebase:", error);
+      Alert.alert(
+        "Error",
+        "Failed to load files from Firebase Storage. Please check your internet connection."
+      );
     } finally {
       setLoadingFiles(false);
     }
@@ -151,8 +171,8 @@ export default function Homescreen() {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
   };
 
-  const formatDate = (timestamp: number): string => {
-    return new Date(timestamp).toLocaleDateString("en-US", {
+  const formatDate = (dateString: string): string => {
+    return new Date(dateString).toLocaleDateString("en-US", {
       month: "short",
       day: "numeric",
       hour: "2-digit",
@@ -160,20 +180,23 @@ export default function Homescreen() {
     });
   };
 
-  const handleFilePress = (file: ExcelFile) => {
+  const handleFilePress = (file: FirebaseExcelFile) => {
+    // Navigate to Firebase Excel viewer with download URL
     router.push({
       pathname: "/screens/ExcelViewer",
       params: {
-        filePath: file.path,
+        downloadURL: file.downloadURL,
         fileName: file.name,
+        fileSize: file.size.toString(),
+        timeCreated: file.timeCreated,
       },
     });
   };
 
-  const handleDeleteFile = (file: ExcelFile) => {
+  const handleDeleteFile = (file: FirebaseExcelFile) => {
     Alert.alert(
       "Delete File",
-      `Are you sure you want to delete "${file.name}"?`,
+      `Are you sure you want to delete "${file.name}" from Firebase Storage?`,
       [
         { text: "Cancel", style: "cancel" },
         {
@@ -181,12 +204,19 @@ export default function Homescreen() {
           style: "destructive",
           onPress: async () => {
             try {
-              await FileSystem.deleteAsync(file.path);
-              loadExcelFiles(); // Refresh the list
-              Alert.alert("Success", "File deleted successfully");
+              console.log(`🗑️ Deleting ${file.name} from Firebase...`);
+              
+              // Delete from Firebase Storage
+              await deleteObject(file.ref);
+              
+              // Refresh the list
+              await loadFirebaseExcelFiles();
+              
+              Alert.alert("Success", "File deleted from Firebase Storage successfully");
+              console.log(`✅ Successfully deleted ${file.name}`);
             } catch (error) {
-              console.error("Error deleting file:", error);
-              Alert.alert("Error", "Failed to delete file");
+              console.error("❌ Error deleting file from Firebase:", error);
+              Alert.alert("Error", "Failed to delete file from Firebase Storage");
             }
           },
         },
@@ -194,30 +224,82 @@ export default function Homescreen() {
     );
   };
 
-  const renderExcelFile = ({ item }: { item: ExcelFile }) => (
+  const handleDownloadFile = async (file: FirebaseExcelFile) => {
+    try {
+      console.log(`⬇️ Downloading ${file.name}...`);
+      
+      Alert.alert(
+        "Download File",
+        `Download "${file.name}" to view offline?`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Download",
+            onPress: async () => {
+              try {
+                // You can implement local download logic here
+                // For now, just open the download URL
+                Alert.alert(
+                  "Download URL",
+                  `File URL: ${file.downloadURL}`,
+                  [
+                    { text: "OK" },
+                    {
+                      text: "Copy URL",
+                      onPress: () => {
+                        // Copy to clipboard if needed
+                        console.log("Download URL:", file.downloadURL);
+                      },
+                    },
+                  ]
+                );
+              } catch (error) {
+                console.error("❌ Error downloading file:", error);
+                Alert.alert("Error", "Failed to download file");
+              }
+            },
+          },
+        ]
+      );
+    } catch (error) {
+      console.error("❌ Error initiating download:", error);
+      Alert.alert("Error", "Failed to initiate download");
+    }
+  };
+
+  const renderExcelFile = ({ item }: { item: FirebaseExcelFile }) => (
     <TouchableOpacity
       style={styles.fileCard}
       onPress={() => handleFilePress(item)}
       activeOpacity={0.7}
     >
       <View style={styles.fileIcon}>
-        <Octicons name="file-zip" size={24} color="#00B386" />
+        <Octicons name="cloud" size={24} color="#00B386" />
       </View>
       <View style={styles.fileInfo}>
         <Text style={styles.fileName} numberOfLines={1}>
           {item.name.replace(".xlsx", "")}
         </Text>
         <Text style={styles.fileDetails}>
-          {formatFileSize(item.size)} • {formatDate(item.modificationTime)}
+          {formatFileSize(item.size)} • {formatDate(item.timeCreated)} • Firebase
         </Text>
       </View>
-      <TouchableOpacity
-        style={styles.fileOptions}
-        onPress={() => handleDeleteFile(item)}
-        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-      >
-        <Octicons name="trash" size={18} color="#FF6B6B" />
-      </TouchableOpacity>
+      <View style={styles.fileActions}>
+        <TouchableOpacity
+          style={styles.fileAction}
+          onPress={() => handleDownloadFile(item)}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+        >
+          <Octicons name="download" size={16} color="#4A90E2" />
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.fileAction}
+          onPress={() => handleDeleteFile(item)}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+        >
+          <Octicons name="trash" size={16} color="#FF6B6B" />
+        </TouchableOpacity>
+      </View>
     </TouchableOpacity>
   );
 
@@ -260,7 +342,6 @@ export default function Homescreen() {
           <Text style={styles.grabText}>
             {userData?.fullName || "Loading..."}
           </Text>
-          {/* <Text style={styles.emailText}>{userData?.email}</Text> */}
         </View>
         <TouchableOpacity
           style={styles.profilePic}
@@ -304,7 +385,9 @@ export default function Homescreen() {
           </View>
           <View style={styles.foxyCard}>
             <View style={styles.foxyLeft}>
-              <Text style={styles.questionText}>Scan answer sheets and autofill Excel</Text>
+              <Text style={styles.questionText}>
+                Scan answer sheets and autofill Excel
+              </Text>
               <TouchableOpacity
                 style={styles.askButton}
                 onPress={() => router.push("/tabs/scan")}
@@ -317,14 +400,15 @@ export default function Homescreen() {
             </View>
           </View>
         </View>
-        {/* Excel Files Section */}
-        {
-          userData?.userType === "teacher" && (
-              <View style={styles.section}>
+
+        {/* Firebase Excel Files Section */}
+        <View style={styles.section}>
           <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Saved Files</Text>
+            <Text style={styles.sectionTitle}>
+              All Files ({excelFiles.length})
+            </Text>
             <TouchableOpacity
-              onPress={loadExcelFiles}
+              onPress={loadFirebaseExcelFiles}
               style={styles.refreshButton}
             >
               <Octicons name="sync" size={18} color="#666" />
@@ -335,30 +419,36 @@ export default function Homescreen() {
             {loadingFiles ? (
               <View style={styles.filesLoading}>
                 <ActivityIndicator size="small" color="#666" />
-                <Text style={styles.filesLoadingText}>Loading files...</Text>
+                <Text style={styles.filesLoadingText}>
+                  Loading files ...
+                </Text>
               </View>
             ) : excelFiles.length > 0 ? (
               <FlatList
                 data={excelFiles}
                 renderItem={renderExcelFile}
-                keyExtractor={(item) => item.path}
+                keyExtractor={(item) => item.fullPath}
                 scrollEnabled={false}
                 showsVerticalScrollIndicator={false}
               />
             ) : (
               <View style={styles.emptyState}>
-                <Octicons name="file" size={48} color="#CCC" />
-                <Text style={styles.emptyStateTitle}>No Files Yet</Text>
+                <Octicons name="cloud" size={48} color="#CCC" />
+                <Text style={styles.emptyStateTitle}>No Files in Found</Text>
                 <Text style={styles.emptyStateText}>
-                  Your exported Excel files will appear here
+                  Your Excel files uploaded will appear here
                 </Text>
+                <TouchableOpacity
+                  style={styles.scanButton}
+                  onPress={() => router.push("/tabs/scan")}
+                >
+                  <Octicons name="plus" size={16} color="#FFF" />
+                  <Text style={styles.scanButtonText}>Create First File</Text>
+                </TouchableOpacity>
               </View>
             )}
           </View>
         </View>
-          )
-        }
-      
       </ScrollView>
     </SafeAreaView>
   );
@@ -480,32 +570,7 @@ const styles = StyleSheet.create({
   refreshButton: {
     padding: 8,
   },
-  progressContainer: {
-    flexDirection: "row",
-    gap: 12,
-    marginBottom: 12,
-  },
-  progressCard: {
-    flex: 1,
-    backgroundColor: "#F6EFEF",
-    borderRadius: 20,
-    padding: 16,
-    borderColor: "#0000002b",
-    borderWidth: 2,
-  },
-  cardTitle: {
-    fontSize: 16,
-    fontFamily: "IBM-Medium",
-    color: "#000",
-    marginBottom: 12,
-  },
-  progressBar: {
-    height: 6,
-    backgroundColor: "#F6EFEF",
-    borderRadius: 3,
-    marginBottom: 10,
-  },
-  // Excel Files Section Styles
+  // Firebase Files Section Styles
   filesContainer: {
     backgroundColor: "#F6EFEF",
     borderRadius: 20,
@@ -558,8 +623,13 @@ const styles = StyleSheet.create({
     fontFamily: "IBM-Regular",
     color: "#666",
   },
-  fileOptions: {
+  fileActions: {
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  fileAction: {
     padding: 8,
+    marginLeft: 4,
   },
   emptyState: {
     alignItems: "center",
@@ -577,6 +647,21 @@ const styles = StyleSheet.create({
     fontFamily: "IBM-Regular",
     color: "#999",
     textAlign: "center",
+    marginBottom: 20,
+  },
+  scanButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#000",
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+    gap: 6,
+  },
+  scanButtonText: {
+    fontSize: 14,
+    fontFamily: "IBM-Medium",
+    color: "#FFF",
   },
   foxyCard: {
     backgroundColor: "#F6EFEF",

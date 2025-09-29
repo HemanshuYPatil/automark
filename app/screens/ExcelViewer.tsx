@@ -7,21 +7,26 @@ import {
   SafeAreaView,
   StatusBar,
   Alert,
-  TextInput,
   ScrollView,
   ActivityIndicator,
   useWindowDimensions,
 } from 'react-native';
 import { Octicons } from '@expo/vector-icons';
-import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
+import * as FileSystem from 'expo-file-system';
 import XLSX from 'xlsx';
 import { Buffer } from 'buffer';
 import { router, useLocalSearchParams } from 'expo-router';
 
-interface ExcelData {
-  [key: string]: any;
-}
+// Firebase imports
+import {
+  getStorage,
+  ref,
+  deleteObject,
+  getDownloadURL,
+  getBlob,
+} from 'firebase/storage';
+import { auth } from '../../db/firebase';
 
 interface TableColumn {
   key: string;
@@ -31,19 +36,24 @@ interface TableColumn {
 
 type TableRow = Record<string, any>;
 
-export default function ExcelViewer() {
+export default function FirebaseExcelViewer() {
   const params = useLocalSearchParams<{
-    filePath: string;
+    downloadURL: string;
     fileName: string;
+    fileSize: string;
+    timeCreated: string;
   }>();
 
   const [loading, setLoading] = useState(true);
   const [excelData, setExcelData] = useState<TableRow[]>([]);
   const [columns, setColumns] = useState<TableColumn[]>([]);
-  const [editingFileName, setEditingFileName] = useState(false);
-  const [newFileName, setNewFileName] = useState('');
   const [originalFileName, setOriginalFileName] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [fileStats, setFileStats] = useState({
+    size: 0,
+    created: '',
+  });
+  const [downloadProgress, setDownloadProgress] = useState(0);
 
   const windowWidth = useWindowDimensions().width;
 
@@ -63,20 +73,16 @@ export default function ExcelViewer() {
   const updatedColumns = useMemo(() => {
     if (!columns.length || !paddedData.length) return columns;
 
-    // Measure content lengths for each column's header and cell values
     const colWidths = columns.map(col => {
-      // Minimum width for readability
       let maxLength = col.label.length;
       paddedData.slice(0, 10).forEach(row => {
         const val = String(row[col.key]) || '';
         maxLength = Math.max(maxLength, val.length);
       });
-      // Scale width (empirical, you may tweak)
       return Math.min(Math.max(120, maxLength * 8), 240);
     });
 
-    // Adjust for available screen width
-    const usedWidth = colWidths.reduce((sum, w) => sum + w, 0) + 20; // + padding
+    const usedWidth = colWidths.reduce((sum, w) => sum + w, 0) + 20;
     const widthRatio = Math.min(1, windowWidth / usedWidth);
 
     return columns.map((col, idx) => ({
@@ -89,44 +95,44 @@ export default function ExcelViewer() {
     if (params.fileName) {
       const nameWithoutExt = params.fileName.replace('.xlsx', '');
       setOriginalFileName(nameWithoutExt);
-      setNewFileName(nameWithoutExt);
     }
-    loadExcelData();
-  }, [params.filePath]);
-
-  const loadExcelData = async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      if (!params.filePath) throw new Error('No file path provided');
-
-      const fileInfo = await FileSystem.getInfoAsync(params.filePath);
-      if (!fileInfo.exists) throw new Error('File does not exist');
-
-      const base64Data = await FileSystem.readAsStringAsync(params.filePath, {
-        encoding: FileSystem.EncodingType.Base64,
+    
+    if (params.fileSize) {
+      setFileStats({
+        size: parseInt(params.fileSize),
+        created: params.timeCreated || '',
       });
+    }
+    
+    loadFirebaseExcelData();
+  }, [params.fileName]);
 
-      const arrayBuffer = Buffer.from(base64Data, 'base64');
+  // Process Excel data from ArrayBuffer
+  const processExcelData = async (arrayBuffer: ArrayBuffer) => {
+    try {
+      console.log('📊 Processing Excel data...');
+
       const workbook = XLSX.read(arrayBuffer, { type: 'array' });
       const firstSheetName = workbook.SheetNames[0];
       const worksheet = workbook.Sheets[firstSheetName];
 
+      console.log(`📈 Processing sheet: ${firstSheetName}`);
+
       const jsonData = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
 
       if (jsonData.length === 0) {
+        console.log('⚠️ No data found in Excel sheet');
         setColumns([]);
         setExcelData([]);
         return;
       }
 
-      // Extract headers (skip empty strings)
+      // Process headers and data
       const rawHeaders = (jsonData[0] as string[]).map(h => String(h).trim());
       const uniqueHeaders = rawHeaders
         .map((h, i) => (h ? h : `Column ${i + 1}`))
-        .filter((h, i, arr) => arr.indexOf(h) === i); // Remove duplicates
+        .filter((h, i, arr) => arr.indexOf(h) === i);
 
-      // Map rows to objects, pad with empty strings for missing columns
       const rows = jsonData.slice(1).map((row: any[]) => {
         const rowObj: Record<string, any> = {};
         uniqueHeaders.forEach((h, idx) => {
@@ -135,7 +141,6 @@ export default function ExcelViewer() {
         return rowObj;
       });
 
-      // Create columns array with unique headers and initial widths
       const cols = uniqueHeaders.map(key => ({
         key,
         label: key,
@@ -144,117 +149,221 @@ export default function ExcelViewer() {
 
       setColumns(cols);
       setExcelData(rows);
+      
+      console.log(`✅ Excel data processed: ${rows.length} rows, ${cols.length} columns`);
     } catch (err: any) {
-      console.error('Error loading Excel data:', err);
-      Alert.alert('Error', 'Failed to load Excel file');
+      console.error('❌ Error processing Excel data:', err);
+      throw new Error('Failed to process Excel file. The file may be corrupted.');
+    }
+  };
+
+  // Method 1: Direct Cloud Storage reference (recommended)
+  const loadFirebaseExcelDataDirect = async () => {
+    try {
+      console.log('📥 Loading Excel file directly from Cloud Storage...');
+      
+      if (!auth.currentUser) {
+        throw new Error('User not authenticated. Please log in first.');
+      }
+
+      // Get direct reference to the file
+      const storage = getStorage();
+      const fileRef = ref(storage, `excel-files/${params.fileName}`);
+      
+      console.log('📁 File reference:', `excel-files/${params.fileName}`);
+      setDownloadProgress(25);
+
+      // Get fresh download URL with authentication
+      const freshDownloadURL = await getDownloadURL(fileRef);
+      console.log('🔗 Fresh download URL obtained');
+      setDownloadProgress(50);
+
+      // Download with proper headers
+      const response = await fetch(freshDownloadURL, {
+        method: 'GET',
+        headers: {
+          'Cache-Control': 'no-cache',
+          'Accept': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+      }
+
+      setDownloadProgress(75);
+      const arrayBuffer = await response.arrayBuffer();
+      console.log(`✅ Downloaded ${arrayBuffer.byteLength} bytes`);
+
+      // Process Excel data
+      await processExcelData(arrayBuffer);
+      setDownloadProgress(100);
+
+    } catch (err: any) {
+      console.error('❌ Direct Firebase download error:', err);
+      
+      // Fallback to alternative methods
+      if (err.message.includes('400') || err.message.includes('403')) {
+        console.log('🔄 Trying alternative download method...');
+        await loadFirebaseExcelDataAlternative();
+      } else {
+        throw err;
+      }
+    }
+  };
+
+  // Method 2: Alternative download using getBlob
+  const loadFirebaseExcelDataAlternative = async () => {
+    try {
+      console.log('📥 Using alternative Firebase download method...');
+      
+      const storage = getStorage();
+      const fileRef = ref(storage, `excel-files/${params.fileName}`);
+      
+      // Use getBlob instead of fetch
+      const blob = await getBlob(fileRef);
+      console.log(`✅ Got blob: ${blob.size} bytes`);
+      
+      const arrayBuffer = await blob.arrayBuffer();
+      await processExcelData(arrayBuffer);
+
+    } catch (err: any) {
+      console.error('❌ Alternative download error:', err);
+      
+      // Fallback to XMLHttpRequest method
+      console.log('🔄 Trying XMLHttpRequest method...');
+      await loadFirebaseExcelDataXHR();
+    }
+  };
+
+  // Method 3: XMLHttpRequest fallback
+  const loadFirebaseExcelDataXHR = async () => {
+    try {
+      console.log('📥 Using XMLHttpRequest download method...');
+      
+      const arrayBuffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        
+        xhr.onload = () => {
+          if (xhr.status === 200) {
+            resolve(xhr.response);
+          } else {
+            reject(new Error(`XMLHttpRequest failed: ${xhr.status}`));
+          }
+        };
+        
+        xhr.onerror = () => reject(new Error('Network error'));
+        xhr.responseType = 'arraybuffer';
+        
+        // Use original download URL as last resort
+        xhr.open('GET', params.downloadURL, true);
+        xhr.setRequestHeader('Cache-Control', 'no-cache');
+        xhr.send();
+      });
+
+      console.log(`✅ XMLHttpRequest downloaded: ${arrayBuffer.byteLength} bytes`);
+      await processExcelData(arrayBuffer);
+
+    } catch (err: any) {
+      console.error('❌ XMLHttpRequest download error:', err);
+      throw new Error('All download methods failed. Please check your internet connection and try again.');
+    }
+  };
+
+  // Main loading function with fallback chain
+  const loadFirebaseExcelData = async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      setDownloadProgress(0);
+
+      // Try direct Firebase method first
+      await loadFirebaseExcelDataDirect();
+
+    } catch (err: any) {
+      console.error('❌ Error loading Firebase Excel data:', err);
       setError(err.message);
+      
+      // Show user-friendly error message
+      let errorMessage = 'Failed to load Excel file from Cloud Storage.';
+      
+      if (err.message.includes('400')) {
+        errorMessage = 'Invalid request. The file may have been moved or deleted.';
+      } else if (err.message.includes('403')) {
+        errorMessage = 'Access denied. Please check your permissions.';
+      } else if (err.message.includes('404')) {
+        errorMessage = 'File not found. The file may have been deleted.';
+      } else if (err.message.includes('auth')) {
+        errorMessage = 'Authentication required. Please log in and try again.';
+      }
+
+      Alert.alert('Download Error', errorMessage, [
+        { text: 'Retry', onPress: () => loadFirebaseExcelData() },
+        { text: 'Go Back', onPress: () => router.back() }
+      ]);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleRenameFile = async () => {
-    if (!newFileName.trim() || newFileName === originalFileName) {
-      setEditingFileName(false);
-      setNewFileName(originalFileName);
-      return;
-    }
-
-    try {
-      const sanitizedFileName = newFileName
-        .trim()
-        .replace(/[^a-zA-Z0-9\s]/g, '')
-        .replace(/\s+/g, '_')
-        .replace(/_{2,}/g, '_')
-        .replace(/^_+|_+$/g, '')
-        .substring(0, 50);
-
-      if (sanitizedFileName.length < 1) {
-        Alert.alert('Invalid Name', 'Please enter a valid file name');
-        setNewFileName(originalFileName);
-        setEditingFileName(false);
-        return;
-      }
-
-      const newFilePath = `${FileSystem.documentDirectory}${sanitizedFileName}.xlsx`;
-      const existingFileInfo = await FileSystem.getInfoAsync(newFilePath);
-
-      if (existingFileInfo.exists) {
-        Alert.alert(
-          'File Already Exists',
-          `A file named "${sanitizedFileName}.xlsx" already exists. Please choose a different name.`,
-          [
-            {
-              text: 'OK',
-              onPress: () => {
-                setNewFileName(originalFileName);
-                setEditingFileName(false);
-              },
-            },
-          ]
-        );
-        return;
-      }
-
-      const fileContent = await FileSystem.readAsStringAsync(params.filePath, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-
-      await FileSystem.writeAsStringAsync(newFilePath, fileContent, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-
-      const newFileInfo = await FileSystem.getInfoAsync(newFilePath);
-      if (!newFileInfo.exists) throw new Error('Failed to create renamed file');
-
-      // Try to delete original, but proceed even if it fails
-      try {
-        const originalExists = await FileSystem.getInfoAsync(params.filePath);
-        if (originalExists.exists) {
-          await FileSystem.deleteAsync(params.filePath, { idempotent: true });
-        }
-      } catch (deleteError) {
-        console.log('Note: Could not delete original file, but rename succeeded');
-      }
-
-      setOriginalFileName(sanitizedFileName);
-      setNewFileName(sanitizedFileName);
-      setEditingFileName(false);
-      Alert.alert('Success', `File renamed to "${sanitizedFileName}.xlsx"`);
-      router.setParams({
-        filePath: newFilePath,
-        fileName: `${sanitizedFileName}.xlsx`,
-      });
-    } catch (err: any) {
-      console.error('Error renaming file:', err);
-      Alert.alert('Error', 'Failed to rename file. Please try again.');
-      setNewFileName(originalFileName);
-      setEditingFileName(false);
-    }
-  };
-
   const handleDownload = async () => {
     try {
-      const isAvailable = await Sharing.isAvailableAsync();
-      if (isAvailable) {
-        await Sharing.shareAsync(params.filePath, {
-          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          dialogTitle: 'Save Excel File',
-          UTI: 'com.microsoft.excel.xlsx',
-        });
-      } else {
-        Alert.alert('Error', 'Sharing is not available on this device');
-      }
+      Alert.alert(
+        'Download File',
+        'Download this file to your device for offline access?',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Download',
+            onPress: async () => {
+              try {
+                setLoading(true);
+                
+                // Use the same download logic but save locally
+                const storage = getStorage();
+                const fileRef = ref(storage, `excel-files/${params.fileName}`);
+                const blob = await getBlob(fileRef);
+                
+                const arrayBuffer = await blob.arrayBuffer();
+                const base64Data = Buffer.from(arrayBuffer).toString('base64');
+                
+                const localPath = `${FileSystem.documentDirectory}${params.fileName}`;
+                await FileSystem.writeAsStringAsync(localPath, base64Data, {
+                  encoding: FileSystem.EncodingType.Base64,
+                });
+                
+                console.log('✅ File saved locally:', localPath);
+                
+                const isAvailable = await Sharing.isAvailableAsync();
+                if (isAvailable) {
+                  await Sharing.shareAsync(localPath, {
+                    mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    dialogTitle: 'Save Excel File',
+                    UTI: 'com.microsoft.excel.xlsx',
+                  });
+                } else {
+                  Alert.alert('Success', `File downloaded successfully!`);
+                }
+              } catch (downloadError) {
+                console.error('❌ Download error:', downloadError);
+                Alert.alert('Error', 'Failed to download file');
+              } finally {
+                setLoading(false);
+              }
+            },
+          },
+        ]
+      );
     } catch (err: any) {
-      console.error('Error sharing file:', err);
-      Alert.alert('Error', 'Failed to download file');
+      console.error('❌ Error initiating download:', err);
+      Alert.alert('Error', 'Failed to initiate download');
     }
   };
 
   const handleDelete = () => {
     Alert.alert(
       'Delete File',
-      'Are you sure you want to delete this file? This action cannot be undone.',
+      'Are you sure you want to delete this file from Cloud Storage? This action cannot be undone.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -262,12 +371,20 @@ export default function ExcelViewer() {
           style: 'destructive',
           onPress: async () => {
             try {
-              await FileSystem.deleteAsync(params.filePath);
-              Alert.alert('Success', 'File deleted successfully');
-              router.back();
+              console.log('🗑️ Deleting file from Cloud Storage...');
+              
+              const storage = getStorage();
+              const fileRef = ref(storage, `excel-files/${params.fileName}`);
+              
+              await deleteObject(fileRef);
+              
+              console.log('✅ File deleted from Cloud Storage');
+              Alert.alert('Success', 'File deleted from Cloud Storage', [
+                { text: 'OK', onPress: () => router.back() }
+              ]);
             } catch (err: any) {
-              console.error('Error deleting file:', err);
-              Alert.alert('Error', 'Failed to delete file');
+              console.error('❌ Error deleting from Firebase:', err);
+              Alert.alert('Error', 'Failed to delete file from Cloud Storage');
             }
           },
         },
@@ -275,13 +392,42 @@ export default function ExcelViewer() {
     );
   };
 
+  const formatFileSize = (bytes: number): string => {
+    if (bytes === 0) return "0 Bytes";
+    const k = 1024;
+    const sizes = ["Bytes", "KB", "MB", "GB"];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
+  };
+
+  const formatDate = (dateString: string): string => {
+    if (!dateString) return 'Unknown';
+    return new Date(dateString).toLocaleDateString("en-US", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  };
+
   if (loading) {
     return (
       <SafeAreaView style={styles.container}>
         <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
         <View style={styles.loadingContainer}>
-          <ActivityIndicator size="large" color="#000" />
-          <Text style={styles.loadingText}>Loading Excel file...</Text>
+          <ActivityIndicator size="large" color="#4A90E2" />
+          <Text style={styles.loadingText}>
+            {downloadProgress > 0 
+              ? `Loading... ${downloadProgress}%`
+              : 'Loading Excel file from Firebase...'
+            }
+          </Text>
+          {downloadProgress > 0 && (
+            <View style={styles.progressBar}>
+              <View style={[styles.progressFill, { width: `${downloadProgress}%` }]} />
+            </View>
+          )}
         </View>
       </SafeAreaView>
     );
@@ -296,49 +442,37 @@ export default function ExcelViewer() {
             <Octicons name="arrow-left" size={20} color="#000" />
           </View>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Excel Viewer</Text>
+        <Text style={styles.headerTitle}>Preview</Text>
         <View style={styles.headerActions}>
           <TouchableOpacity style={styles.actionButton} onPress={handleDownload}>
-            <Octicons name="download" size={18} color="#000" />
+            <Octicons name="download" size={18} color="#4A90E2" />
           </TouchableOpacity>
           <TouchableOpacity style={styles.actionButton} onPress={handleDelete}>
             <Octicons name="trash" size={18} color="#FF6B47" />
           </TouchableOpacity>
         </View>
       </View>
+      
       <ScrollView
         style={styles.content}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.scrollContent}
       >
+        {/* File Info Card */}
         <View style={styles.section}>
           <View style={styles.fileCard}>
             <View style={styles.fileIcon}>
-              <Text style={styles.fileIconText}>📊</Text>
+              <Octicons name="cloud" size={32} color="#FFFFFF" />
             </View>
-            {editingFileName ? (
-              <TextInput
-                style={styles.fileNameInput}
-                value={newFileName}
-                onChangeText={setNewFileName}
-                onBlur={handleRenameFile}
-                onSubmitEditing={handleRenameFile}
-                autoFocus
-                selectTextOnFocus
-                placeholder="Enter file name"
-                placeholderTextColor="#999"
-              />
-            ) : (
-              <TouchableOpacity onPress={() => setEditingFileName(true)}>
-                <Text style={styles.fileName}>{originalFileName}</Text>
-                <Text style={styles.fileSubtitle}>(Tap to edit name)</Text>
-              </TouchableOpacity>
-            )}
+            <Text style={styles.fileName}>{originalFileName}</Text>
+            <Text style={styles.fileSubtitle}>Cloud Storage</Text>
             <View style={styles.fileBadge}>
               <Text style={styles.fileBadgeText}>Excel File (.xlsx)</Text>
             </View>
           </View>
         </View>
+
+        {/* Statistics */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>File Statistics</Text>
@@ -360,6 +494,8 @@ export default function ExcelViewer() {
             </View>
           </View>
         </View>
+
+        {/* Data Preview */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>Data Preview</Text>
@@ -369,6 +505,10 @@ export default function ExcelViewer() {
               <Text style={styles.emptyStateIcon}>⚠️</Text>
               <Text style={styles.emptyStateText}>Error Loading File</Text>
               <Text style={styles.emptyStateSubtext}>{error}</Text>
+              <TouchableOpacity style={styles.retryButton} onPress={loadFirebaseExcelData}>
+                <Octicons name="sync" size={16} color="#FFFFFF" />
+                <Text style={styles.retryButtonText}>Retry Download</Text>
+              </TouchableOpacity>
             </View>
           ) : columns.length === 0 || paddedData.length === 0 ? (
             <View style={styles.emptyState}>
@@ -394,7 +534,7 @@ export default function ExcelViewer() {
                       </View>
                     ))}
                   </View>
-                  {paddedData.slice(0, 10).map((row, rowIndex) => (
+                  {paddedData.slice(0, 20).map((row, rowIndex) => (
                     <View
                       key={rowIndex}
                       style={[
@@ -414,10 +554,10 @@ export default function ExcelViewer() {
                       ))}
                     </View>
                   ))}
-                  {paddedData.length > 10 && (
+                  {paddedData.length > 20 && (
                     <View style={styles.moreRowsIndicator}>
                       <Text style={styles.moreRowsText}>
-                        + {paddedData.length - 10} more rows...
+                        + {paddedData.length - 20} more rows...
                       </Text>
                     </View>
                   )}
@@ -426,10 +566,25 @@ export default function ExcelViewer() {
             </View>
           )}
         </View>
+
+        {/* File Details */}
         <View style={styles.section}>
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>File Details</Text>
           </View>
+          
+          <View style={styles.infoCard}>
+            <View style={styles.infoRow}>
+              <View style={styles.infoLeft}>
+                <Text style={styles.infoIcon}>☁️</Text>
+                <View style={styles.infoContent}>
+                  <Text style={styles.infoLabel}>Storage Location</Text>
+                  <Text style={styles.infoValue}>Cloud Storage</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+
           <View style={styles.infoCard}>
             <View style={styles.infoRow}>
               <View style={styles.infoLeft}>
@@ -441,6 +596,31 @@ export default function ExcelViewer() {
               </View>
             </View>
           </View>
+
+          <View style={styles.infoCard}>
+            <View style={styles.infoRow}>
+              <View style={styles.infoLeft}>
+                <Text style={styles.infoIcon}>📏</Text>
+                <View style={styles.infoContent}>
+                  <Text style={styles.infoLabel}>File Size</Text>
+                  <Text style={styles.infoValue}>{formatFileSize(fileStats.size)}</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+
+          <View style={styles.infoCard}>
+            <View style={styles.infoRow}>
+              <View style={styles.infoLeft}>
+                <Text style={styles.infoIcon}>📅</Text>
+                <View style={styles.infoContent}>
+                  <Text style={styles.infoLabel}>Created</Text>
+                  <Text style={styles.infoValue}>{formatDate(fileStats.created)}</Text>
+                </View>
+              </View>
+            </View>
+          </View>
+
           <View style={styles.infoCard}>
             <View style={styles.infoRow}>
               <View style={styles.infoLeft}>
@@ -469,11 +649,27 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: 40,
   },
   loadingText: {
-    marginTop: 10,
+    marginTop: 16,
     fontSize: 16,
     color: '#666',
+    textAlign: 'center',
+    fontFamily: 'IBM-Regular',
+  },
+  progressBar: {
+    width: '80%',
+    height: 4,
+    backgroundColor: '#E5E5E5',
+    borderRadius: 2,
+    marginTop: 16,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    backgroundColor: '#4A90E2',
+    borderRadius: 2,
   },
   header: {
     flexDirection: 'row',
@@ -499,7 +695,7 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     fontSize: 20,
-    fontWeight: 'bold',
+    fontFamily: 'IBM-Bold',
     color: '#000',
   },
   headerActions: {
@@ -540,37 +736,24 @@ const styles = StyleSheet.create({
     width: 80,
     height: 80,
     borderRadius: 40,
-    backgroundColor: '#FF6B47',
+    backgroundColor: '#4A90E2',
     justifyContent: 'center',
     alignItems: 'center',
     marginBottom: 16,
   },
-  fileIconText: {
-    fontSize: 32,
-  },
   fileName: {
     fontSize: 24,
-    fontWeight: 'bold',
+    fontFamily: 'IBM-Bold',
     color: '#000',
     marginBottom: 4,
     textAlign: 'center',
   },
   fileSubtitle: {
     fontSize: 16,
+    fontFamily: 'IBM-Regular',
     color: '#666',
     marginBottom: 12,
     textAlign: 'center',
-  },
-  fileNameInput: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    color: '#000',
-    textAlign: 'center',
-    borderBottomWidth: 2,
-    borderBottomColor: '#000',
-    paddingVertical: 4,
-    marginBottom: 16,
-    minWidth: 200,
   },
   fileBadge: {
     backgroundColor: '#FFFFFF',
@@ -582,6 +765,7 @@ const styles = StyleSheet.create({
   },
   fileBadgeText: {
     fontSize: 12,
+    fontFamily: 'IBM-Regular',
     color: '#000',
   },
   sectionHeader: {
@@ -589,7 +773,7 @@ const styles = StyleSheet.create({
   },
   sectionTitle: {
     fontSize: 20,
-    fontWeight: 'bold',
+    fontFamily: 'IBM-Bold',
     color: '#000',
   },
   statsContainer: {
@@ -607,12 +791,13 @@ const styles = StyleSheet.create({
   },
   statNumber: {
     fontSize: 28,
-    fontWeight: 'bold',
-    color: '#FF6B47',
+    fontFamily: 'IBM-Bold',
+    color: '#4A90E2',
     marginBottom: 4,
   },
   statLabel: {
     fontSize: 12,
+    fontFamily: 'IBM-Regular',
     color: '#666',
     textAlign: 'center',
   },
@@ -624,7 +809,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   horizontalScroll: {
-    maxHeight: 400,
+    maxHeight: 500,
   },
   table: {
     backgroundColor: '#FFFFFF',
@@ -654,11 +839,12 @@ const styles = StyleSheet.create({
   },
   headerText: {
     fontSize: 14,
-    fontWeight: 'bold',
+    fontFamily: 'IBM-Bold',
     textAlign: 'center',
   },
   cellText: {
     fontSize: 14,
+    fontFamily: 'IBM-Regular',
     lineHeight: 18,
     color: '#333',
   },
@@ -669,6 +855,7 @@ const styles = StyleSheet.create({
   },
   moreRowsText: {
     fontSize: 14,
+    fontFamily: 'IBM-Regular',
     color: '#666',
   },
   emptyState: {
@@ -682,16 +869,32 @@ const styles = StyleSheet.create({
   },
   emptyStateText: {
     fontSize: 18,
-    fontWeight: 'bold',
+    fontFamily: 'IBM-Bold',
     color: '#000',
     marginBottom: 8,
     textAlign: 'center',
   },
   emptyStateSubtext: {
     fontSize: 14,
+    fontFamily: 'IBM-Regular',
     color: '#666',
     textAlign: 'center',
     lineHeight: 18,
+    marginBottom: 16,
+  },
+  retryButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#4A90E2',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 20,
+    gap: 8,
+  },
+  retryButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontFamily: 'IBM-Bold',
   },
   infoCard: {
     backgroundColor: '#F6EFEF',
@@ -720,11 +923,13 @@ const styles = StyleSheet.create({
   },
   infoLabel: {
     fontSize: 12,
+    fontFamily: 'IBM-Regular',
     color: '#666',
     marginBottom: 2,
   },
   infoValue: {
     fontSize: 16,
+    fontFamily: 'IBM-Medium',
     color: '#000',
   },
 });

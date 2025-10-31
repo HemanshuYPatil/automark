@@ -1,3 +1,4 @@
+// screens/MarksheetScanScreen.tsx (Complete Fixed Code)
 import React, { useState, useEffect, useRef } from "react";
 import {
   View,
@@ -12,7 +13,7 @@ import {
   Animated,
   ActivityIndicator,
   Modal,
-  FlatList,
+  ScrollView,
 } from "react-native";
 import { Octicons } from "@expo/vector-icons";
 import * as FileSystem from "expo-file-system";
@@ -20,26 +21,31 @@ import XLSX from "xlsx";
 import { Buffer } from "buffer";
 import { useLoadFonts } from "../../hooks/useLoadFonts";
 import { router, useLocalSearchParams } from "expo-router";
-import LottieView from "lottie-react-native";
-
-// Firebase imports
+import { CameraView, useCameraPermissions } from "expo-camera";
+import * as ImagePicker from "expo-image-picker";
+import Constants from "expo-constants";
+import { getStorage, ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import {
-  getStorage,
-  ref,
-  uploadBytes,
-  getDownloadURL,
-  listAll,
-  getMetadata,
-} from "firebase/storage";
+  collection,
+  addDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  where,
+  serverTimestamp,
+} from "firebase/firestore";
+import { db } from "../../db/firebase";
+import { useAuth } from "../../hooks/useAuth";
 
 const { width, height } = Dimensions.get("window");
 
-// OpenRouter API Configuration
-const OPENROUTER_API_KEY =
- process.env.OPEN_ROUTER;
+const OPENROUTER_API_KEY = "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";
+  // Constants?.expoConfig?.extra?.OPEN_ROUTER;
+  
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1/chat/completions";
 
-interface ExtractedData {
+interface ExtractedMarksData {
   name: string;
   rollNumber?: string;
   department: string;
@@ -49,63 +55,98 @@ interface ExtractedData {
   percentage?: number;
   grade?: string;
   date?: string;
+  academicYear?: string;
+  faculty?: string;
+  course?: string;
+  teacherCode?: string;
+  questionMarks: {
+    q1?: { a?: number; b?: number; c?: number };
+    q2?: { a?: number; b?: number; c?: number };
+    q3?: { a?: number; b?: number; c?: number };
+  };
 }
 
-interface FirebaseExcelFile {
+interface StudentMarksRow {
+  "Roll No": string;
+  "Student Name": string;
+  Q1_a: number | "";
+  Q1_b: number | "";
+  Q1_c: number | "";
+  Q2_a: number | "";
+  Q2_b: number | "";
+  Q2_c: number | "";
+  Q3_a: number | "";
+  Q3_b: number | "";
+  Q3_c: number | "";
+  Total: number | "";
+  Percentage: string;
+  Grade: string;
+  Date: string;
+}
+
+interface TeacherInfo {
+  uid: string;
   name: string;
-  downloadURL: string;
-  size: number;
-  timeCreated: string;
-  fullPath: string;
+  subject: string;
+  subjectCode: string;
+  teacherCode: string;
+  email: string;
 }
 
-export default function ImagePreviewScreen() {
-  const params = useLocalSearchParams<{
-    imageUri: string;
-    fromCamera: string;
-  }>();
-
-  const imageUri = params.imageUri;
-  const isFromCamera = params.fromCamera === "true";
-  const [loading, setLoading] = useState(true);
+export default function MarksheetScanScreen() {
+  const { subjectId, subjectName, subjectCode, teacherId, teachercode } =
+    useLocalSearchParams();
+  const cameraRef = useRef<CameraView>(null);
+  const [permission, requestPermission] = useCameraPermissions();
+  const [showCamera, setShowCamera] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<"back" | "front">("back");
+  const [scannedImage, setScannedImage] = useState<string | null>(null);
   const [processing, setProcessing] = useState(false);
   const [extracting, setExtracting] = useState(false);
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [extractedData, setExtractedData] = useState<ExtractedData | null>(null);
-  const [showFileSelector, setShowFileSelector] = useState(false);
-  const [excelFiles, setExcelFiles] = useState<FirebaseExcelFile[]>([]);
-  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [extractedData, setExtractedData] = useState<ExtractedMarksData | null>(
+    null
+  );
+  const [showPreview, setShowPreview] = useState(false);
+  const [teacherInfo, setTeacherInfo] = useState<TeacherInfo | null>(null);
+  const [isReady, setIsReady] = useState(false);
+
+  const { user, isTeacher } = useAuth();
   const fontsLoaded = useLoadFonts();
 
   // Animation values
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0.95)).current;
-  const slideUpAnim = useRef(new Animated.Value(50)).current;
 
+  // FIXED: Simplified loading logic
   useEffect(() => {
-    if (!imageUri) {
-      console.error("No image URI provided");
-      Alert.alert("Error", "No image was provided. Please try again.", [
-        { text: "OK", onPress: () => router.back() },
-      ]);
-      return;
-    }
+    const initializeScreen = async () => {
+      try {
+        console.log("🔄 Initializing MarksheetScanScreen...");
 
-    if (fontsLoaded) {
-      const timeout = setTimeout(() => {
-        if (!imageLoaded) {
-          console.log("Image loading timeout, proceeding anyway");
-          setLoading(false);
+        if (!teacherId) {
+          console.log("❌ No teacherId provided");
+          Alert.alert("Error", "Teacher information missing");
+          router.back();
+          return;
         }
-      }, 3000);
 
-      return () => clearTimeout(timeout);
-    }
-  }, [fontsLoaded, imageLoaded, imageUri]);
+        await loadTeacherInfo();
+        setIsReady(true);
+        console.log("✅ MarksheetScanScreen initialized successfully");
+      } catch (error) {
+        console.error("❌ Initialization error:", error);
+        Alert.alert("Error", "Failed to initialize screen");
+        router.back();
+      }
+    };
 
+    initializeScreen();
+  }, [teacherId]);
+
+  // FIXED: Simplified animation trigger
   useEffect(() => {
-    if (fontsLoaded && imageLoaded) {
-      setLoading(false);
+    if (isReady && fontsLoaded) {
       Animated.parallel([
         Animated.timing(fadeAnim, {
           toValue: 1,
@@ -118,104 +159,129 @@ export default function ImagePreviewScreen() {
           friction: 12,
           useNativeDriver: true,
         }),
-        Animated.timing(slideUpAnim, {
-          toValue: 0,
-          duration: 500,
-          delay: 300,
-          useNativeDriver: true,
-        }),
       ]).start();
     }
-  }, [fontsLoaded, imageLoaded, fadeAnim, scaleAnim, slideUpAnim]);
+  }, [isReady, fontsLoaded]);
 
-  // Load Excel files from Firebase Storage
-  const loadFirebaseExcelFiles = async () => {
+  // FIXED: Updated loadTeacherInfo to be more robust
+  const loadTeacherInfo = async () => {
     try {
-      setLoadingFiles(true);
-      const storage = getStorage();
-      const excelFilesRef = ref(storage, "excel-files/");
+      console.log("🔍 Loading teacher info for teacherId:", teacherId);
 
-      console.log("Loading Excel files from Firebase...");
-
-      const listResult = await listAll(excelFilesRef);
-      console.log(`Found ${listResult.items.length} files in Firebase Storage`);
-
-      const fileDetails: FirebaseExcelFile[] = [];
-
-      // Get metadata and download URLs for each file
-      for (const itemRef of listResult.items) {
-        try {
-          // Only process .xlsx files
-          if (itemRef.name.endsWith(".xlsx")) {
-            const [metadata, downloadURL] = await Promise.all([
-              getMetadata(itemRef),
-              getDownloadURL(itemRef),
-            ]);
-
-            fileDetails.push({
-              name: itemRef.name,
-              downloadURL,
-              size: metadata.size,
-              timeCreated: metadata.timeCreated,
-              fullPath: itemRef.fullPath,
-            });
-          }
-        } catch (error) {
-          console.error(`Error getting info for file ${itemRef.name}:`, error);
-        }
+      if (!teacherId) {
+        throw new Error("Teacher ID is required");
       }
 
-      // Sort by creation time (newest first)
-      fileDetails.sort(
-        (a, b) =>
-          new Date(b.timeCreated).getTime() - new Date(a.timeCreated).getTime()
-      );
+      const teacherDocRef = doc(db, "teachers", teacherId as string);
+      const teacherDoc = await getDoc(teacherDocRef);
 
-      setExcelFiles(fileDetails);
-      console.log(`Processed ${fileDetails.length} Excel files from Firebase`);
+      if (teacherDoc.exists()) {
+        const teacherData = teacherDoc.data();
+        console.log("✅ Found teacher data:", teacherData);
+
+        setTeacherInfo({
+          uid: teacherData.uid,
+          name: teacherData.name,
+          subject: teacherData.subject,
+          subjectCode: teacherData.subjectCode,
+          teacherCode: teacherData.teacherCode,
+          email: teacherData.email || "",
+        });
+        return;
+      }
+
+      const teachersRef = collection(db, "teachers");
+      const teacherQuery = query(teachersRef, where("uid", "==", teacherId));
+      const teacherSnapshot = await getDocs(teacherQuery);
+
+      if (!teacherSnapshot.empty) {
+        const teacherData = teacherSnapshot.docs[0].data();
+        console.log("✅ Found teacher by uid query:", teacherData);
+
+        setTeacherInfo({
+          uid: teacherData.uid,
+          name: teacherData.name,
+          subject: teacherData.subject,
+          subjectCode: teacherData.subjectCode,
+          teacherCode: teacherData.teacherCode,
+          email: teacherData.email || "",
+        });
+        return;
+      }
+
+      throw new Error("Teacher not found");
     } catch (error) {
-      console.error("Error loading Excel files from Firebase:", error);
-      Alert.alert(
-        "Error",
-        "Failed to load Excel files from Firebase Storage. Please check your internet connection."
-      );
-    } finally {
-      setLoadingFiles(false);
+      console.error("❌ Error loading teacher info:", error);
+      throw error;
     }
   };
 
-  const handleImageLoad = () => {
-    console.log("Image loaded successfully");
-    setImageLoaded(true);
+  const handleTakePhoto = async () => {
+    if (!permission?.granted) {
+      const result = await requestPermission();
+      if (!result.granted) {
+        Alert.alert(
+          "Permission Required",
+          "Camera permission is required to scan marksheets"
+        );
+        return;
+      }
+    }
+    setShowCamera(true);
   };
 
-  const handleImageError = (error: any) => {
-    console.error("Failed to load image:", imageUri, error);
-    setImageLoaded(true);
-    Alert.alert(
-      "Image Load Warning",
-      "There was an issue loading the image, but you can still proceed.",
-      [
-        {
-          text: "Continue",
-          onPress: () => setLoading(false),
-        },
-        {
-          text: "Go Back",
-          onPress: () => router.back(),
-        },
-      ]
-    );
+  const handlePickImage = async () => {
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        allowsEditing: true,
+        aspect: [4, 3],
+        quality: 0.8,
+      });
+
+      if (!result.canceled && result.assets[0]) {
+        setScannedImage(result.assets[0].uri);
+        extractMarksData(result.assets[0].uri);
+      }
+    } catch (error) {
+      console.error("Error picking image:", error);
+      Alert.alert("Error", "Failed to pick image from gallery");
+    }
   };
 
-  // Convert image to base64
+  const toggleCameraFacing = () => {
+    setCameraFacing((current) => (current === "back" ? "front" : "back"));
+  };
+
+  const takePicture = async () => {
+    if (!cameraRef.current) {
+      Alert.alert("Error", "Camera not ready");
+      return;
+    }
+
+    try {
+      console.log("📸 Taking picture...");
+
+      const photo = await cameraRef.current.takePictureAsync({
+        quality: 0.8,
+        base64: false,
+      });
+
+      console.log("✅ Photo taken successfully:", photo.uri);
+      setScannedImage(photo.uri);
+      setShowCamera(false);
+      extractMarksData(photo.uri);
+    } catch (error) {
+      console.error("❌ Photo capture error:", error);
+      Alert.alert("Error", `Failed to capture photo: ${error.message}`);
+    }
+  };
+
   const convertImageToBase64 = async (uri: string): Promise<string> => {
     try {
-      console.log("Converting image to base64...");
       const base64 = await FileSystem.readAsStringAsync(uri, {
         encoding: FileSystem.EncodingType.Base64,
       });
-      console.log("Image converted to base64 successfully");
       return base64;
     } catch (error) {
       console.error("Error converting image to base64:", error);
@@ -223,44 +289,72 @@ export default function ImagePreviewScreen() {
     }
   };
 
-  // Extract data using OpenRouter API
-  const extractDataFromImage = async (): Promise<ExtractedData | null> => {
+  const extractMarksData = async (imageUri: string) => {
     try {
       setExtracting(true);
-      console.log("Starting data extraction...");
+      console.log(
+        "🔍 Starting enhanced marksheet analysis for question-wise marks..."
+      );
 
       const base64Image = await convertImageToBase64(imageUri);
 
       const prompt = `
-        Analyze this answer sheet image and extract the following information in JSON format:
-        {
-          "name": "student name",
-          "rollNumber": "roll number if visible",
-          "department": "department/course name", 
-          "subject": "subject name if visible",
-          "marks": "obtained marks as number",
-          "totalMarks": "total marks as number",
-          "percentage": "percentage if calculable",
-          "grade": "grade if visible",
-          "date": "date if visible"
-        }
-        
-        Look for student name, department, marks obtained, total marks, and calculate percentage.
-        Return only valid JSON format without any additional text.
-        `;
+        Analyze this academic answer sheet/exam marksheet image and extract detailed question-wise marks in JSON format.
 
-      console.log("Sending request to OpenRouter...");
+        Look for marks table with structure like:
+        Roll No. | Student Name | Q1 (a, b, c) | Q2 (a, b, c) | Q3 (a, b, c) | Total
+
+        Extract ALL visible question marks and sub-question marks. Total marks should be out of 30 maximum.
+
+        Return JSON in this exact format:
+        {
+          "name": "student name from sheet",
+          "rollNumber": "roll number/student ID",
+          "department": "department/course name",
+          "subject": "subject name if visible",
+          "marks": total_marks_obtained,
+          "totalMarks": total_possible_marks,
+          "percentage": calculated_percentage,
+          "grade": "grade if visible or calculated",
+          "date": "date if visible or current date",
+          "questionMarks": {
+            "q1": {
+              "a": marks_for_q1_part_a_or_null,
+              "b": marks_for_q1_part_b_or_null,
+              "c": marks_for_q1_part_c_or_null
+            },
+            "q2": {
+              "a": marks_for_q2_part_a_or_null,
+              "b": marks_for_q2_part_b_or_null,
+              "c": marks_for_q2_part_c_or_null
+            },
+            "q3": {
+              "a": marks_for_q3_part_a_or_null,
+              "b": marks_for_q3_part_b_or_null,
+              "c": marks_for_q3_part_c_or_null
+            }
+          }
+        }
+
+        Instructions:
+        - Extract individual sub-question marks (a, b, c parts) for each question
+        - If only total marks are visible, distribute them equally across sub-parts
+        - Calculate percentage if total marks are available
+        - Extract student name and roll number carefully
+        - Return only valid JSON without any additional text
+        - Total marks should not exceed 30
+      `;
 
       const response = await fetch(OPENROUTER_BASE_URL, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${OPENROUTER_API_KEY}`,
           "Content-Type": "application/json",
-          "HTTP-Referer": "https://your-app.com",
-          "X-Title": "Answer Sheet Processor",
+          "HTTP-Referer": "https://marksheet-scanner.com",
+          "X-Title": "Question-wise Marksheet Scanner",
         },
         body: JSON.stringify({
-          model: "google/gemma-3-27b-it:free",
+          model: "meta-llama/llama-4-maverick:free",
           messages: [
             {
               role: "user",
@@ -278,403 +372,590 @@ export default function ImagePreviewScreen() {
               ],
             },
           ],
-          max_tokens: 1000,
+          max_tokens: 2000,
           temperature: 0.1,
         }),
       });
 
-      console.log("Response status:", response.status);
-
       if (!response.ok) {
-        const errorText = await response.text();
-        console.error("OpenRouter API error:", errorText);
-        throw new Error(
-          `OpenRouter API error: ${response.status} - ${errorText}`
-        );
+        throw new Error(`API error: ${response.status}`);
       }
 
       const data = await response.json();
-      console.log("API response received:", data);
-
       const extractedText = data.choices[0]?.message?.content;
 
       if (!extractedText) {
-        throw new Error("No response from OpenRouter API");
+        throw new Error("No response from AI");
       }
 
-      console.log("Extracted text:", extractedText);
+      console.log("📄 AI Response:", extractedText);
 
-      // Parse JSON response
-      try {
-        const jsonMatch = extractedText.match(/\{[\s\S]*\}/);
-        if (jsonMatch) {
-          const parsedData = JSON.parse(jsonMatch[0]);
-          console.log("Parsed data:", parsedData);
-
-          const cleanedData: ExtractedData = {
-            name: parsedData.name || "Unknown Student",
-            rollNumber: parsedData.rollNumber || null,
-            department: parsedData.department || "Unknown Department",
-            subject: parsedData.subject || null,
-            marks: parseFloat(parsedData.marks) || 0,
-            totalMarks: parseFloat(parsedData.totalMarks) || 100,
-            percentage: parsedData.percentage
-              ? parseFloat(parsedData.percentage)
-              : null,
-            grade: parsedData.grade || null,
-            date: parsedData.date || new Date().toLocaleDateString(),
-          };
-
-          if (!cleanedData.percentage && cleanedData.totalMarks > 0) {
-            cleanedData.percentage =
-              Math.round(
-                (cleanedData.marks / cleanedData.totalMarks) * 100 * 100
-              ) / 100;
-          }
-
-          console.log("Cleaned data:", cleanedData);
-          return cleanedData;
-        } else {
-          throw new Error("Invalid JSON response format");
-        }
-      } catch (parseError) {
-        console.error("JSON parsing error:", parseError);
-        throw new Error("Failed to parse extracted data");
+      const parsedData = parseMarksData(extractedText);
+      if (parsedData) {
+        console.log("✅ Successfully extracted marks data");
+        setExtractedData(parsedData);
+        setShowPreview(true);
+      } else {
+        throw new Error("Failed to parse marks data");
       }
     } catch (error) {
-      console.error("Error extracting data:", error);
-      throw error;
+      console.error("❌ Extraction error:", error);
+      Alert.alert(
+        "Extraction Failed",
+        `Unable to extract marks data: ${error.message}`
+      );
     } finally {
       setExtracting(false);
     }
   };
 
-  // Upload Excel file to Firebase Storage using XMLHttpRequest blob pattern (like reference code)
-  const uploadExcelToFirebase = async (base64Data: string, fileName: string) => {
+  const parseMarksData = (extractedText: string): ExtractedMarksData | null => {
     try {
-      console.log('Creating temporary file and uploading to Firebase...');
+      let jsonMatch = extractedText.match(/``````/);
+      let jsonString = "";
 
-      // Create temporary file from base64
+      if (jsonMatch) {
+        jsonString = jsonMatch[1];
+      } else {
+        const startIndex = extractedText.indexOf("{");
+        const lastIndex = extractedText.lastIndexOf("}");
+
+        if (startIndex !== -1 && lastIndex !== -1) {
+          jsonString = extractedText.substring(startIndex, lastIndex + 1);
+        } else {
+          return null;
+        }
+      }
+
+      jsonString = jsonString
+        .replace(/,(\s*[}\]])/g, "$1")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      const parsedData = JSON.parse(jsonString);
+
+      const cleanedData: ExtractedMarksData = {
+        name: parsedData.name || "Unknown Student",
+        rollNumber: parsedData.rollNumber || null,
+        department: parsedData.department || "Unknown Department",
+        subject: parsedData.subject || teacherInfo?.subject || null,
+        marks: parseFloat(parsedData.marks) || 0,
+        totalMarks: Math.min(parseFloat(parsedData.totalMarks) || 30, 30),
+        percentage: parsedData.percentage
+          ? parseFloat(parsedData.percentage)
+          : null,
+        grade: parsedData.grade || calculateGrade(parsedData.percentage || 0),
+        date: parsedData.date || new Date().toLocaleDateString(),
+        teacherCode: teacherInfo?.teacherCode,
+        questionMarks: parsedData.questionMarks || {
+          q1: { a: null, b: null, c: null },
+          q2: { a: null, b: null, c: null },
+          q3: { a: null, b: null, c: null },
+        },
+      };
+
+      if (!cleanedData.percentage && cleanedData.totalMarks > 0) {
+        cleanedData.percentage =
+          Math.round((cleanedData.marks / cleanedData.totalMarks) * 100 * 100) /
+          100;
+      }
+
+      return cleanedData;
+    } catch (parseError) {
+      console.error("❌ JSON parsing error:", parseError);
+      return null;
+    }
+  };
+
+  const calculateGrade = (percentage: number): string => {
+    if (percentage >= 90) return "A+";
+    if (percentage >= 80) return "A";
+    if (percentage >= 70) return "B+";
+    if (percentage >= 60) return "B";
+    if (percentage >= 50) return "C";
+    if (percentage >= 40) return "D";
+    return "F";
+  };
+
+  const createMarksheetExcel = (
+    existingData: StudentMarksRow[],
+    newStudentData: ExtractedMarksData
+  ): XLSX.WorkBook => {
+    const workbook = XLSX.utils.book_new();
+
+    const newRow: StudentMarksRow = {
+      "Roll No": newStudentData.rollNumber || "N/A",
+      "Student Name": newStudentData.name,
+      Q1_a: newStudentData.questionMarks?.q1?.a ?? "",
+      Q1_b: newStudentData.questionMarks?.q1?.b ?? "",
+      Q1_c: newStudentData.questionMarks?.q1?.c ?? "",
+      Q2_a: newStudentData.questionMarks?.q2?.a ?? "",
+      Q2_b: newStudentData.questionMarks?.q2?.b ?? "",
+      Q2_c: newStudentData.questionMarks?.q2?.c ?? "",
+      Q3_a: newStudentData.questionMarks?.q3?.a ?? "",
+      Q3_b: newStudentData.questionMarks?.q3?.b ?? "",
+      Q3_c: newStudentData.questionMarks?.q3?.c ?? "",
+      Total: newStudentData.marks || "",
+      Percentage: newStudentData.percentage
+        ? `${newStudentData.percentage}%`
+        : "",
+      Grade: newStudentData.grade || "",
+      Date: newStudentData.date || new Date().toLocaleDateString(),
+    };
+
+    const existingStudentIndex = existingData.findIndex(
+      (row) =>
+        row["Roll No"] === newRow["Roll No"] &&
+        newRow["Roll No"] !== "N/A" &&
+        newRow["Roll No"] !== ""
+    );
+
+    let updatedData: StudentMarksRow[];
+    if (existingStudentIndex !== -1 && newRow["Roll No"] !== "N/A") {
+      updatedData = [...existingData];
+      updatedData[existingStudentIndex] = newRow;
+      console.log(`Updated existing student: ${newRow["Roll No"]}`);
+    } else {
+      updatedData = [...existingData, newRow];
+      console.log(
+        `Added new student: ${newRow["Student Name"]} (${newRow["Roll No"]})`
+      );
+    }
+
+    const worksheet = XLSX.utils.aoa_to_sheet([]);
+
+    const headers = [
+      [
+        `${teacherInfo?.subject} - Question-wise Marksheet Tracker (${
+          teacherInfo?.teacherCode
+        }) - Updated: ${new Date().toLocaleString()}`,
+      ],
+      ["", "", "Q1", "", "", "Q2", "", "", "Q3", "", "", "", "", "", ""],
+      [
+        "Roll No",
+        "Student Name",
+        "a",
+        "b",
+        "c",
+        "a",
+        "b",
+        "c",
+        "a",
+        "b",
+        "c",
+        "Total",
+        "Percentage",
+        "Grade",
+        "Date",
+      ],
+    ];
+
+    XLSX.utils.sheet_add_aoa(worksheet, headers, { origin: "A1" });
+
+    const dataForSheet = updatedData
+      .sort((a, b) => a["Roll No"].localeCompare(b["Roll No"]))
+      .map((row) => [
+        row["Roll No"],
+        row["Student Name"],
+        row["Q1_a"],
+        row["Q1_b"],
+        row["Q1_c"],
+        row["Q2_a"],
+        row["Q2_b"],
+        row["Q2_c"],
+        row["Q3_a"],
+        row["Q3_b"],
+        row["Q3_c"],
+        row["Total"],
+        row["Percentage"],
+        row["Grade"],
+        row["Date"],
+      ]);
+
+    XLSX.utils.sheet_add_aoa(worksheet, dataForSheet, { origin: "A4" });
+
+    worksheet["!cols"] = [
+      { wch: 12 },
+      { wch: 20 },
+      { wch: 8 },
+      { wch: 8 },
+      { wch: 8 },
+      { wch: 8 },
+      { wch: 8 },
+      { wch: 8 },
+      { wch: 8 },
+      { wch: 8 },
+      { wch: 8 },
+      { wch: 10 },
+      { wch: 12 },
+      { wch: 8 },
+      { wch: 12 },
+    ];
+
+    worksheet["!merges"] = [
+      { s: { r: 0, c: 0 }, e: { r: 0, c: 14 } },
+      { s: { r: 1, c: 2 }, e: { r: 1, c: 4 } },
+      { s: { r: 1, c: 5 }, e: { r: 1, c: 7 } },
+      { s: { r: 1, c: 8 }, e: { r: 1, c: 10 } },
+      { s: { r: 1, c: 0 }, e: { r: 2, c: 0 } },
+      { s: { r: 1, c: 1 }, e: { r: 2, c: 1 } },
+      { s: { r: 1, c: 11 }, e: { r: 2, c: 11 } },
+      { s: { r: 1, c: 12 }, e: { r: 2, c: 12 } },
+      { s: { r: 1, c: 13 }, e: { r: 2, c: 13 } },
+      { s: { r: 1, c: 14 }, e: { r: 2, c: 14 } },
+    ];
+
+    XLSX.utils.book_append_sheet(workbook, worksheet, "Question-wise Marks");
+
+    const summaryData = [
+      { Metric: "Total Students", Value: updatedData.length },
+      { Metric: "Subject", Value: teacherInfo?.subject || "N/A" },
+      { Metric: "Teacher", Value: teacherInfo?.name || "N/A" },
+      { Metric: "Teacher Code", Value: teacherInfo?.teacherCode },
+      { Metric: "Last Updated", Value: new Date().toLocaleString() },
+      { Metric: "Average Marks", Value: calculateAverageMarks(updatedData) },
+    ];
+
+    const summaryWorksheet = XLSX.utils.json_to_sheet(summaryData);
+    XLSX.utils.book_append_sheet(workbook, summaryWorksheet, "Summary");
+
+    return workbook;
+  };
+
+  const calculateAverageMarks = (data: StudentMarksRow[]): number => {
+    const validMarks = data
+      .map((row) =>
+        typeof row.Total === "number"
+          ? row.Total
+          : parseFloat(String(row.Total)) || 0
+      )
+      .filter((mark) => mark > 0);
+
+    if (validMarks.length === 0) return 0;
+    return (
+      Math.round(
+        (validMarks.reduce((sum, mark) => sum + mark, 0) / validMarks.length) *
+          100
+      ) / 100
+    );
+  };
+
+  const uploadToFirebase = async (
+    base64Data: string,
+    fileName: string
+  ): Promise<string> => {
+    try {
       const tempUri = `${FileSystem.documentDirectory}temp_${fileName}`;
       await FileSystem.writeAsStringAsync(tempUri, base64Data, {
         encoding: FileSystem.EncodingType.Base64,
       });
 
-      console.log(`Created temporary file: ${tempUri}`);
-
-      // Create blob using XMLHttpRequest (same pattern as reference code)
       const blob = await new Promise<Blob>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.onload = function () {
-          resolve(xhr.response);
-        };
-        xhr.onerror = function (e) {
-          console.log(e);
-          reject(new TypeError("Network request failed"));
-        };
+        xhr.onload = () => resolve(xhr.response);
+        xhr.onerror = () => reject(new TypeError("Network failed"));
         xhr.responseType = "blob";
         xhr.open("GET", tempUri, true);
         xhr.send(null);
       });
 
-      console.log(`Blob created successfully, size: ${blob.size} bytes`);
-
-      // Upload to Firebase Storage
       const storage = getStorage();
-      const fileRef = ref(storage, `excel-files/${fileName}`);
-      
-      console.log(`Uploading ${fileName} to Firebase Storage...`);
-      const result = await uploadBytes(fileRef, blob);
+      const folderPath = `teacher-files/${teacherInfo?.teacherCode}/marksheets/${fileName}`;
+      const fileRef = ref(storage, folderPath);
 
-      // Clean up
-      blob.close && blob.close(); // Close blob if method exists
+      await uploadBytes(fileRef, blob);
+
+      blob.close && blob.close();
       await FileSystem.deleteAsync(tempUri, { idempotent: true });
 
-      // Get download URL
-      const downloadURL = await getDownloadURL(fileRef);
-      console.log(`File uploaded successfully. Download URL: ${downloadURL}`);
-      
-      return downloadURL;
+      return await getDownloadURL(fileRef);
     } catch (error) {
-      console.error('Firebase upload error:', error);
+      console.error("Upload error:", error);
       throw error;
     }
   };
 
-  // Download Excel file from Firebase and process it
-  const downloadAndProcessFirebaseFile = async (
-    file: FirebaseExcelFile
-  ): Promise<any[]> => {
+  const uploadImageToFirebase = async (imageUri: string): Promise<string> => {
     try {
-      console.log(`Downloading ${file.name} from Firebase...`);
+      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const imageName = `marksheet_${timestamp}.jpg`;
 
-      // Download the file
-      const response = await fetch(file.downloadURL);
-      const arrayBuffer = await response.arrayBuffer();
+      const base64Image = await convertImageToBase64(imageUri);
+      const tempUri = `${FileSystem.documentDirectory}temp_${imageName}`;
+      await FileSystem.writeAsStringAsync(tempUri, base64Image, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
 
-      // Convert ArrayBuffer to Buffer for XLSX processing
-      const buffer = Buffer.from(arrayBuffer);
-      const workbook = XLSX.read(buffer, { type: "array" });
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.onload = () => resolve(xhr.response);
+        xhr.onerror = () => reject(new TypeError("Network failed"));
+        xhr.responseType = "blob";
+        xhr.open("GET", tempUri, true);
+        xhr.send(null);
+      });
 
-      const firstSheetName = workbook.SheetNames[0];
-      const worksheet = workbook.Sheets[firstSheetName];
-
-      // Convert to JSON
-      const existingData = XLSX.utils.sheet_to_json(worksheet);
-      console.log(
-        `Downloaded and processed ${file.name}, found ${existingData.length} rows`
+      const storage = getStorage();
+      const imageRef = ref(
+        storage,
+        `teacher-files/${teacherInfo?.teacherCode}/marksheet-images/${imageName}`
       );
 
-      return existingData;
+      await uploadBytes(imageRef, blob);
+      blob.close && blob.close();
+      await FileSystem.deleteAsync(tempUri, { idempotent: true });
+
+      return await getDownloadURL(imageRef);
     } catch (error) {
-      console.error("Error downloading/processing Firebase file:", error);
+      console.error("Image upload error:", error);
       throw error;
     }
   };
 
-  // Export data to new Excel file and upload to Firebase
-  const exportToNewFirebaseExcel = async (data: ExtractedData) => {
+  const handleSubmitMarksheet = async () => {
+    if (!extractedData || !scannedImage || !teacherInfo) {
+      Alert.alert("Error", "Missing required data for submission");
+      return;
+    }
+
+    setSubmitting(true);
+
     try {
-      setProcessing(true);
-      console.log("Starting Firebase Excel export...");
+      console.log("📤 Processing marksheet submission...");
 
-      const workbook = XLSX.utils.book_new();
+      const fileName = `${teacherInfo.teacherCode}_Marksheet_Tracker.xlsx`;
+      let existingData: StudentMarksRow[] = [];
 
-      const excelData = [
-        {
-          "Student Name": data.name,
-          "Roll Number": data.rollNumber || "N/A",
-          Department: data.department,
-          Subject: data.subject || "N/A",
-          "Marks Obtained": data.marks,
-          "Total Marks": data.totalMarks,
-          Percentage: data.percentage ? `${data.percentage}%` : "N/A",
-          Grade: data.grade || "N/A",
-          Date: data.date || new Date().toLocaleDateString(),
-          "Processed On": new Date().toLocaleString(),
-        },
-      ];
+      try {
+        const storage = getStorage();
+        const filePath = `teacher-files/${teacherInfo.teacherCode}/marksheets/${fileName}`;
+        const fileRef = ref(storage, filePath);
+        const fileUrl = await getDownloadURL(fileRef);
 
-      const worksheet = XLSX.utils.json_to_sheet(excelData);
-      XLSX.utils.book_append_sheet(workbook, worksheet, "Answer Sheet Data");
+        const response = await fetch(fileUrl);
+        const arrayBuffer = await response.arrayBuffer();
+        const buffer = Buffer.from(arrayBuffer);
+        const workbook = XLSX.read(buffer, { type: "array" });
+        const worksheet = workbook.Sheets[workbook.SheetNames[0]];
 
-      const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-      const fileName = `answer_sheet_${timestamp}.xlsx`;
+        const rawData = XLSX.utils.sheet_to_json(worksheet, {
+          range: 3,
+          header: [
+            "Roll No",
+            "Student Name",
+            "Q1_a",
+            "Q1_b",
+            "Q1_c",
+            "Q2_a",
+            "Q2_b",
+            "Q2_c",
+            "Q3_a",
+            "Q3_b",
+            "Q3_c",
+            "Total",
+            "Percentage",
+            "Grade",
+            "Date",
+          ],
+          defval: "",
+        });
 
-      // Generate Excel as base64
+        existingData = rawData
+          .filter((row: any) => row["Roll No"] || row["Student Name"])
+          .map((row: any) => ({
+            "Roll No": row["Roll No"] || "",
+            "Student Name": row["Student Name"] || "",
+            Q1_a: row["Q1_a"] === "" ? "" : Number(row["Q1_a"]) || "",
+            Q1_b: row["Q1_b"] === "" ? "" : Number(row["Q1_b"]) || "",
+            Q1_c: row["Q1_c"] === "" ? "" : Number(row["Q1_c"]) || "",
+            Q2_a: row["Q2_a"] === "" ? "" : Number(row["Q2_a"]) || "",
+            Q2_b: row["Q2_b"] === "" ? "" : Number(row["Q2_b"]) || "",
+            Q2_c: row["Q2_c"] === "" ? "" : Number(row["Q2_c"]) || "",
+            Q3_a: row["Q3_a"] === "" ? "" : Number(row["Q3_a"]) || "",
+            Q3_b: row["Q3_b"] === "" ? "" : Number(row["Q3_b"]) || "",
+            Q3_c: row["Q3_c"] === "" ? "" : Number(row["Q3_c"]) || "",
+            Total: row["Total"] === "" ? "" : Number(row["Total"]) || "",
+            Percentage: row["Percentage"] || "",
+            Grade: row["Grade"] || "",
+            Date: row["Date"] || "",
+          })) as StudentMarksRow[];
+      } catch (loadError) {
+        console.log("Creating new marksheet file");
+      }
+
+      const workbook = createMarksheetExcel(existingData, extractedData);
       const base64Excel = XLSX.write(workbook, {
         bookType: "xlsx",
         type: "base64",
       });
 
-      console.log('Generated Excel file, uploading to Firebase...');
+      const [excelUrl, imageUrl] = await Promise.all([
+        uploadToFirebase(base64Excel, fileName),
+        uploadImageToFirebase(scannedImage),
+      ]);
 
-      // Upload to Firebase using XMLHttpRequest blob method (like reference code)
-      const downloadURL = await uploadExcelToFirebase(base64Excel, fileName);
-
-      Alert.alert(
-        "Success!",
-        `New Excel file uploaded to Firebase successfully!\n\nData Extracted:\n• Student: ${data.name}\n• Department: ${data.department}\n• Marks: ${data.marks}/${data.totalMarks} (${data.percentage}%)\n\nFile: ${fileName}`,
-        [
-          {
-            text: "View Another",
-            onPress: () => router.replace("/tabs/scan"),
-          },
-          {
-            text: "Done",
-            onPress: () => router.replace("/"),
-          },
-        ]
+      const isUpdate = existingData.some(
+        (row) =>
+          row["Roll No"] === extractedData.rollNumber &&
+          extractedData.rollNumber !== "N/A"
       );
-    } catch (error) {
-      console.error("Firebase Excel export error:", error);
-      Alert.alert(
-        "Error",
-        `Failed to upload Excel file to Firebase: ${error.message}`
-      );
-    } finally {
-      setProcessing(false);
-    }
-  };
+      const totalStudents = isUpdate
+        ? existingData.length
+        : existingData.length + 1;
 
-  // Add data to existing Firebase Excel file
-  const addToExistingFirebaseExcel = async (
-    data: ExtractedData,
-    selectedFile: FirebaseExcelFile
-  ) => {
-    try {
-      setProcessing(true);
-      console.log("Adding to existing Firebase Excel file...");
-
-      // Download and process existing file
-      const existingData = await downloadAndProcessFirebaseFile(selectedFile);
-
-      // Add new data
-      const newRowData = {
-        "Student Name": data.name,
-        "Roll Number": data.rollNumber || "N/A",
-        Department: data.department,
-        Subject: data.subject || "N/A",
-        "Marks Obtained": data.marks,
-        "Total Marks": data.totalMarks,
-        Percentage: data.percentage ? `${data.percentage}%` : "N/A",
-        Grade: data.grade || "N/A",
-        Date: data.date || new Date().toLocaleDateString(),
-        "Processed On": new Date().toLocaleString(),
+      const submissionData = {
+        submissionId: `MARKSHEET_${Date.now()}`,
+        studentName: extractedData.name,
+        rollNumber: extractedData.rollNumber || "",
+        subject: extractedData.subject || teacherInfo.subject,
+        marks: extractedData.marks,
+        totalMarks: extractedData.totalMarks,
+        percentage: extractedData.percentage || 0,
+        grade: extractedData.grade || "",
+        teacherCode: teacherInfo.teacherCode,
+        teacherName: teacherInfo.name,
+        teacherId: teacherInfo.uid,
+        submittedAt: serverTimestamp(),
+        imageUrl,
+        excelFileUrl: excelUrl,
+        processed: true,
+        questionMarks: extractedData.questionMarks,
+        submittedBy: user?.uid || "",
+        submitterRole: isTeacher ? "teacher" : "student",
+        updateType: isUpdate ? "update" : "new",
+        totalStudentsInFile: totalStudents,
+        documentType: "marksheet_question_wise",
       };
 
-      existingData.push(newRowData);
+      await addDoc(
+        collection(
+          db,
+          `teacher-submissions/${teacherInfo.teacherCode}/marksheets`
+        ),
+        submissionData
+      );
 
-      // Create new workbook with updated data
-      const workbook = XLSX.utils.book_new();
-      const newWorksheet = XLSX.utils.json_to_sheet(existingData);
-      XLSX.utils.book_append_sheet(workbook, newWorksheet, "Answer Sheet Data");
+      let questionBreakdown = "";
+      if (extractedData.questionMarks) {
+        const q1Total =
+          (extractedData.questionMarks.q1?.a || 0) +
+          (extractedData.questionMarks.q1?.b || 0) +
+          (extractedData.questionMarks.q1?.c || 0);
+        const q2Total =
+          (extractedData.questionMarks.q2?.a || 0) +
+          (extractedData.questionMarks.q2?.b || 0) +
+          (extractedData.questionMarks.q2?.c || 0);
+        const q3Total =
+          (extractedData.questionMarks.q3?.a || 0) +
+          (extractedData.questionMarks.q3?.b || 0) +
+          (extractedData.questionMarks.q3?.c || 0);
 
-      // Generate updated Excel as base64
-      const updatedBase64 = XLSX.write(workbook, {
-        bookType: "xlsx",
-        type: "base64",
-      });
-
-      console.log('Updated Excel file, uploading to Firebase...');
-
-      // Upload updated file to Firebase (overwrites existing)
-      await uploadExcelToFirebase(updatedBase64, selectedFile.name);
+        questionBreakdown = `\n\n📝 Question-wise Breakdown:\n• Q1: ${q1Total} (a:${
+          extractedData.questionMarks.q1?.a || 0
+        }, b:${extractedData.questionMarks.q1?.b || 0}, c:${
+          extractedData.questionMarks.q1?.c || 0
+        })\n• Q2: ${q2Total} (a:${extractedData.questionMarks.q2?.a || 0}, b:${
+          extractedData.questionMarks.q2?.b || 0
+        }, c:${extractedData.questionMarks.q2?.c || 0})\n• Q3: ${q3Total} (a:${
+          extractedData.questionMarks.q3?.a || 0
+        }, b:${extractedData.questionMarks.q3?.b || 0}, c:${
+          extractedData.questionMarks.q3?.c || 0
+        })`;
+      }
 
       Alert.alert(
-        "Success!",
-        `Data added to ${selectedFile.name} in Firebase!\n\nStudent: ${data.name}\nDepartment: ${data.department}\nMarks: ${data.marks}/${data.totalMarks} (${data.percentage}%)`,
+        "✅ Marksheet Data Added!",
+        `Student marks successfully ${
+          isUpdate ? "updated in" : "added to"
+        } Excel tracker!\n\n📊 Student Details:\n• Name: ${
+          extractedData.name
+        }\n• Roll No: ${extractedData.rollNumber || "N/A"}\n• Subject: ${
+          teacherInfo.subject
+        }\n• Total Marks: ${extractedData.marks}/${
+          extractedData.totalMarks
+        }\n• Percentage: ${extractedData.percentage}%\n• Grade: ${
+          extractedData.grade
+        }${questionBreakdown}\n\n📁 File: ${fileName}\n👥 Total students: ${totalStudents}\n🔄 Action: ${
+          isUpdate ? "Updated" : "Added"
+        }\n\n💾 All question-wise marks saved permanently to teacher's Excel tracker.`,
         [
           {
-            text: "View Another",
-            onPress: () => router.replace("/tabs/scan"),
+            text: "📷 Scan Another",
+            onPress: () => {
+              setScannedImage(null);
+              setExtractedData(null);
+              setShowPreview(false);
+            },
           },
           {
-            text: "Done",
-            onPress: () => router.replace("/"),
+            text: "✅ Done",
+            onPress: () => router.back(),
           },
         ]
       );
     } catch (error) {
-      console.error("Error adding to Firebase Excel:", error);
-      Alert.alert("Error", `Failed to update Firebase file: ${error.message}`);
+      console.error("❌ Submission error:", error);
+      Alert.alert("Submission Failed", `Error: ${error.message}`);
     } finally {
-      setProcessing(false);
-      setShowFileSelector(false);
+      setSubmitting(false);
     }
   };
 
-  // Main processing function
-  const handleProcessData = async () => {
-    try {
-      console.log("Starting data processing...");
-
-      const data = await extractDataFromImage();
-
-      if (data) {
-        console.log("Data extracted successfully:", data);
-        setExtractedData(data);
-
-        // Show file selection options
-        Alert.alert(
-          "Data Extracted Successfully!",
-          `Student: ${data.name}\nDepartment: ${data.department}\nMarks: ${data.marks}/${data.totalMarks}\nPercentage: ${data.percentage}%\n\nChoose how to save this data:`,
-          [
-            {
-              text: "Cancel",
-              style: "cancel",
-            },
-            {
-              text: "New Excel File",
-              onPress: () => exportToNewFirebaseExcel(data),
-            },
-            {
-              text: "Add to Existing File",
-              onPress: () => {
-                loadFirebaseExcelFiles();
-                setShowFileSelector(true);
-              },
-            },
-          ]
-        );
-      } else {
-        Alert.alert(
-          "Error",
-          "No data could be extracted from the image. Please try with a clearer image."
-        );
-      }
-    } catch (error) {
-      console.error("Processing error:", error);
-      Alert.alert(
-        "Processing Error",
-        `Failed to process the image: ${error.message}\n\nPlease check your internet connection and try again.`
-      );
-    }
-  };
-
-  const formatFileSize = (bytes: number): string => {
-    if (bytes === 0) return "0 Bytes";
-    const k = 1024;
-    const sizes = ["Bytes", "KB", "MB", "GB"];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-  };
-
-  const formatDate = (dateString: string): string => {
-    return new Date(dateString).toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
-
-  const renderFileItem = ({ item }: { item: FirebaseExcelFile }) => (
-    <TouchableOpacity
-      style={styles.fileItem}
-      onPress={() => {
-        if (extractedData) {
-          addToExistingFirebaseExcel(extractedData, item);
-        }
-      }}
-      activeOpacity={0.7}
-    >
-      <View style={styles.fileIconContainer}>
-        <Octicons name="cloud" size={24} color="#00B386" />
-      </View>
-      <View style={styles.fileDetails}>
-        <Text style={styles.fileNameText} numberOfLines={1}>
-          {item.name.replace(".xlsx", "")}
-        </Text>
-        <Text style={styles.fileMetaText}>
-          {formatFileSize(item.size)} • {formatDate(item.timeCreated)} •
-          Firebase
-        </Text>
-      </View>
-      <Octicons name="chevron-right" size={20} color="#666" />
-    </TouchableOpacity>
-  );
-
-  const handleRetake = () => {
-    router.back();
-  };
-
-  const handleClose = () => {
-    router.replace("/tabs/scan");
-  };
-
-  // Loading state
-  if (!fontsLoaded || loading) {
+  // FIXED: Updated render conditions
+  if (!fontsLoaded) {
     return (
       <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="dark-content" backgroundColor="#FDF2F2" />
         <View style={styles.loadingContainer}>
-          <LottieView
-            source={require("../../assets/animation/loading.json")}
-            autoPlay
-            loop
-            style={styles.loadingLottie}
-          />
+          <ActivityIndicator size="large" color="#00B386" />
+          <Text style={styles.loadingText}>Loading fonts...</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (!isReady || !teacherInfo) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#00B386" />
+          <Text style={styles.loadingText}>Loading teacher information...</Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (!permission) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.loadingContainer}>
+          <ActivityIndicator size="large" color="#00B386" />
+          <Text style={styles.loadingText}>
+            Requesting camera permission...
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  if (!permission.granted) {
+    return (
+      <SafeAreaView style={styles.container}>
+        <View style={styles.loadingContainer}>
+          <Text style={styles.permissionText}>Camera permission required</Text>
+          <TouchableOpacity
+            style={styles.permissionButton}
+            onPress={async () => {
+              const result = await requestPermission();
+              if (!result.granted) {
+                Alert.alert(
+                  "Permission Required",
+                  "Camera permission is needed to scan marksheets"
+                );
+              }
+            }}
+          >
+            <Text style={styles.permissionButtonText}>Grant Permission</Text>
+          </TouchableOpacity>
         </View>
       </SafeAreaView>
     );
@@ -682,305 +963,425 @@ export default function ImagePreviewScreen() {
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor="#FDF2F2" />
+      <StatusBar barStyle="dark-content" backgroundColor="#FFFFFF" />
 
-      {/* Header */}
-      <Animated.View
-        style={[
-          styles.header,
-          {
-            opacity: fadeAnim,
-          },
-        ]}
-      >
-        <TouchableOpacity
-          style={styles.backButton}
-          onPress={handleClose}
-          activeOpacity={0.7}
-        >
-          <Octicons name="arrow-left" size={24} color="#000" />
+      <Animated.View style={[styles.header, { opacity: fadeAnim }]}>
+        <TouchableOpacity onPress={() => router.back()}>
+          <Octicons name="chevron-left" size={28} color="#000" />
         </TouchableOpacity>
-
-        <Text style={styles.headerTitle}>
-          {isFromCamera ? "Answer Sheet Captured" : "Answer Sheet Selected"}
-        </Text>
-
-        <TouchableOpacity
-          style={styles.retakeButton}
-          onPress={handleRetake}
-          activeOpacity={0.7}
-        >
-          <Octicons name="sync" size={20} color="#666" />
-        </TouchableOpacity>
+        <Text style={styles.headerTitle}>Question-wise Marksheet Scanner</Text>
+        <View style={{ width: 28 }} />
       </Animated.View>
 
-      {/* Main Content Area */}
-      <View style={styles.mainContent}>
-        {/* Image Preview */}
-        <Animated.View
-          style={[
-            styles.imageContainer,
-            {
-              opacity: fadeAnim,
-              transform: [{ scale: scaleAnim }],
-            },
-          ]}
-        >
-          <Image
-            source={{ uri: imageUri }}
-            style={styles.previewImage}
-            onLoad={handleImageLoad}
-            onError={handleImageError}
-            resizeMode="cover"
-          />
-
-          {/* Status Badge */}
-          <View style={styles.statusBadge}>
-            <Octicons name="cloud-upload" size={16} color="#A8E6A3" />
-            <Text style={styles.statusText}>
-              {extractedData ? "Data Extracted" : "Ready for Firebase Upload"}
-            </Text>
-          </View>
-
-          {/* Processing Overlay */}
-          {(extracting || processing) && (
-            <View style={styles.processingOverlay}>
-              <ActivityIndicator size="large" color="#FFFFFF" />
-              <Text style={styles.processingText}>
-                {extracting ? "Extracting Data..." : "Uploading to Firebase..."}
-              </Text>
-            </View>
-          )}
-        </Animated.View>
-
-        {/* Info Text */}
-        <Animated.View
-          style={[
-            styles.infoContainer,
-            {
-              opacity: fadeAnim,
-              transform: [{ translateY: slideUpAnim }],
-            },
-          ]}
-        >
-          <Text style={styles.infoTitle}>Firebase Answer Sheet Analysis</Text>
-          <Text style={styles.infoSubtitle}>
-            {extractedData
-              ? `Extracted: ${extractedData.name} - ${extractedData.marks}/${extractedData.totalMarks} marks (${extractedData.percentage}%)`
-              : "Tap the button below to extract student data and save it to Firebase Storage."}
-          </Text>
-        </Animated.View>
-      </View>
-
-      {/* Bottom Action Card */}
       <Animated.View
         style={[
-          styles.bottomCard,
-          {
-            opacity: fadeAnim,
-            transform: [{ translateY: slideUpAnim }],
-          },
+          styles.content,
+          { opacity: fadeAnim, transform: [{ scale: scaleAnim }] },
         ]}
       >
-        <View style={styles.primaryActions}>
-          <TouchableOpacity
-            style={[
-              styles.primaryButton,
-              styles.analyzeButton,
-              (extracting || processing) && styles.disabledButton,
-            ]}
-            onPress={handleProcessData}
-            activeOpacity={0.8}
-            disabled={extracting || processing}
-          >
-            {extracting || processing ? (
-              <ActivityIndicator size="small" color="#FFF" />
-            ) : (
-              <Octicons name="cloud-upload" size={20} color="#FFF" />
-            )}
-            <Text style={styles.primaryButtonText}>
-              {extracting
-                ? "Extracting..."
-                : processing
-                ? "Uploading..."
-                : "Extract & Save to Firebase"}
+        <View style={styles.subjectCard}>
+          <View style={styles.subjectIcon}>
+            <Octicons name="file-text" size={24} color="#00B386" />
+          </View>
+          <View style={styles.subjectInfo}>
+            <Text style={styles.subjectName}>{teacherInfo.subject}</Text>
+            <Text style={styles.teacherName}>👨‍🏫 {teacherInfo.name}</Text>
+            <Text style={styles.scanInfo}>
+              📋 Question-wise Marks (Q1-Q3: a,b,c)
             </Text>
-          </TouchableOpacity>
+            <Text style={styles.teacherCode}>🏷️ {teacherInfo.teacherCode}</Text>
+          </View>
         </View>
+
+        <View style={styles.scanSection}>
+          <Text style={styles.sectionTitle}>📷 Scan Answer Sheet</Text>
+          <Text style={styles.sectionSubtitle}>
+            Scan marksheets with question-wise breakdown (Q1-a, Q1-b, Q1-c,
+            Q2-a, Q2-b, Q2-c, Q3-a, Q3-b, Q3-c)
+          </Text>
+
+          <View style={styles.scanOptions}>
+            <TouchableOpacity
+              style={styles.scanOption}
+              onPress={handleTakePhoto}
+              disabled={processing || extracting}
+            >
+              <View
+                style={[
+                  styles.scanOptionIcon,
+                  { backgroundColor: "#00B38620" },
+                ]}
+              >
+                <Octicons name="device-camera" size={32} color="#00B386" />
+              </View>
+              <Text style={styles.scanOptionText}>Take Photo</Text>
+              <Text style={styles.scanOptionSubtext}>Use camera to scan</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.scanOption}
+              onPress={handlePickImage}
+              disabled={processing || extracting}
+            >
+              <View
+                style={[
+                  styles.scanOptionIcon,
+                  { backgroundColor: "#FF950020" },
+                ]}
+              >
+                <Octicons name="image" size={32} color="#FF9500" />
+              </View>
+              <Text style={styles.scanOptionText}>Pick Image</Text>
+              <Text style={styles.scanOptionSubtext}>Choose from gallery</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {scannedImage && (
+          <View style={styles.imageSection}>
+            <Text style={styles.sectionTitle}>📸 Scanned Marksheet</Text>
+            <View style={styles.imageContainer}>
+              <Image
+                source={{ uri: scannedImage }}
+                style={styles.scannedImage}
+              />
+              {extracting && (
+                <View style={styles.extractingOverlay}>
+                  <ActivityIndicator size="large" color="#00B386" />
+                  <Text style={styles.extractingText}>
+                    Extracting question-wise marks...
+                  </Text>
+                </View>
+              )}
+            </View>
+          </View>
+        )}
+
+        {(processing || extracting) && (
+          <View style={styles.processingCard}>
+            <ActivityIndicator size="small" color="#00B386" />
+            <Text style={styles.processingText}>
+              {extracting
+                ? "🔍 Analyzing marksheet..."
+                : "📤 Updating Excel..."}
+            </Text>
+          </View>
+        )}
       </Animated.View>
 
-      {/* File Selection Modal */}
+      {/* Camera Modal */}
       <Modal
-        visible={showFileSelector}
+        visible={showCamera}
         animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setShowFileSelector(false)}
+        onRequestClose={() => setShowCamera(false)}
       >
-        <SafeAreaView style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <TouchableOpacity
-              style={styles.modalCloseButton}
-              onPress={() => setShowFileSelector(false)}
-            >
-              <Octicons name="x" size={24} color="#000" />
-            </TouchableOpacity>
-            <Text style={styles.modalTitle}>Select Firebase Excel File</Text>
-            <View style={styles.modalSpacer} />
+        <CameraView
+          ref={cameraRef}
+          style={styles.camera}
+          facing={cameraFacing}
+          mode="picture"
+        >
+          <View style={styles.cameraOverlay}>
+            <View style={styles.cameraHeader}>
+              <TouchableOpacity
+                style={styles.cameraCloseButton}
+                onPress={() => setShowCamera(false)}
+              >
+                <Octicons name="x" size={24} color="#FFF" />
+              </TouchableOpacity>
+              <Text style={styles.cameraTitle}>Scan Marksheet</Text>
+              <TouchableOpacity
+                style={styles.cameraFlipButton}
+                onPress={toggleCameraFacing}
+              >
+                <Octicons name="sync" size={24} color="#FFF" />
+              </TouchableOpacity>
+            </View>
+            <View style={styles.scanFrame} />
+            <View style={styles.cameraFooter}>
+              <TouchableOpacity
+                style={styles.captureButton}
+                onPress={takePicture}
+              >
+                <View style={styles.captureButtonInner} />
+              </TouchableOpacity>
+            </View>
           </View>
+        </CameraView>
+      </Modal>
 
-          <View style={styles.modalContent}>
-            <Text style={styles.modalSubtitle}>
-              Choose an existing Excel file from Firebase Storage to add this
-              student's data
-            </Text>
+      {/* Preview Modal */}
+      <Modal
+        visible={showPreview}
+        transparent={true}
+        animationType="slide"
+        onRequestClose={() => setShowPreview(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.previewModal}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>📋 Marksheet Preview</Text>
+              <TouchableOpacity onPress={() => setShowPreview(false)}>
+                <Octicons name="x" size={24} color="#666" />
+              </TouchableOpacity>
+            </View>
 
-            {loadingFiles ? (
-              <View style={styles.modalLoading}>
-                <ActivityIndicator size="large" color="#000" />
-                <Text style={styles.modalLoadingText}>
-                  Loading files from Firebase...
-                </Text>
-              </View>
-            ) : excelFiles.length > 0 ? (
-              <FlatList
-                data={excelFiles}
-                renderItem={renderFileItem}
-                keyExtractor={(item) => item.fullPath}
-                style={styles.filesList}
-                showsVerticalScrollIndicator={false}
-              />
-            ) : (
-              <View style={styles.emptyFilesState}>
-                <Octicons name="cloud" size={48} color="#CCC" />
-                <Text style={styles.emptyFilesTitle}>No Excel Files Found</Text>
-                <Text style={styles.emptyFilesText}>
-                  Create a new Excel file in Firebase instead
-                </Text>
-                <TouchableOpacity
-                  style={styles.createNewButton}
-                  onPress={() => {
-                    setShowFileSelector(false);
-                    if (extractedData) {
-                      exportToNewFirebaseExcel(extractedData);
-                    }
-                  }}
-                >
-                  <Octicons name="plus" size={20} color="#FFF" />
-                  <Text style={styles.createNewButtonText}>
-                    Create New Firebase File
+            {extractedData && (
+              <ScrollView style={styles.previewContent}>
+                <View style={styles.previewSection}>
+                  <Text style={styles.previewSectionTitle}>
+                    👨‍🎓 Student Information
                   </Text>
-                </TouchableOpacity>
-              </View>
+                  <View style={styles.previewRow}>
+                    <Text style={styles.previewLabel}>Name:</Text>
+                    <Text style={styles.previewValue}>
+                      {extractedData.name}
+                    </Text>
+                  </View>
+                  <View style={styles.previewRow}>
+                    <Text style={styles.previewLabel}>Roll No:</Text>
+                    <Text style={styles.previewValue}>
+                      {extractedData.rollNumber || "N/A"}
+                    </Text>
+                  </View>
+                  <View style={styles.previewRow}>
+                    <Text style={styles.previewLabel}>Department:</Text>
+                    <Text style={styles.previewValue}>
+                      {extractedData.department}
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.previewSection}>
+                  <Text style={styles.previewSectionTitle}>
+                    📊 Overall Marks
+                  </Text>
+                  <View style={styles.previewRow}>
+                    <Text style={styles.previewLabel}>Total Marks:</Text>
+                    <Text
+                      style={[
+                        styles.previewValue,
+                        { color: "#00B386", fontWeight: "bold" },
+                      ]}
+                    >
+                      {extractedData.marks}/{extractedData.totalMarks}
+                    </Text>
+                  </View>
+                  <View style={styles.previewRow}>
+                    <Text style={styles.previewLabel}>Percentage:</Text>
+                    <Text style={styles.previewValue}>
+                      {extractedData.percentage}%
+                    </Text>
+                  </View>
+                  <View style={styles.previewRow}>
+                    <Text style={styles.previewLabel}>Grade:</Text>
+                    <Text style={styles.previewValue}>
+                      {extractedData.grade}
+                    </Text>
+                  </View>
+                </View>
+
+                {extractedData.questionMarks && (
+                  <View style={styles.previewSection}>
+                    <Text style={styles.previewSectionTitle}>
+                      📝 Question-wise Breakdown
+                    </Text>
+                    <View style={styles.questionGrid}>
+                      <View style={styles.questionCard}>
+                        <Text style={styles.questionTitle}>Q1</Text>
+                        <Text style={styles.questionMarks}>
+                          a: {extractedData.questionMarks.q1?.a || 0}, b:{" "}
+                          {extractedData.questionMarks.q1?.b || 0}, c:{" "}
+                          {extractedData.questionMarks.q1?.c || 0}
+                        </Text>
+                      </View>
+                      <View style={styles.questionCard}>
+                        <Text style={styles.questionTitle}>Q2</Text>
+                        <Text style={styles.questionMarks}>
+                          a: {extractedData.questionMarks.q2?.a || 0}, b:{" "}
+                          {extractedData.questionMarks.q2?.b || 0}, c:{" "}
+                          {extractedData.questionMarks.q2?.c || 0}
+                        </Text>
+                      </View>
+                      <View style={styles.questionCard}>
+                        <Text style={styles.questionTitle}>Q3</Text>
+                        <Text style={styles.questionMarks}>
+                          a: {extractedData.questionMarks.q3?.a || 0}, b:{" "}
+                          {extractedData.questionMarks.q3?.b || 0}, c:{" "}
+                          {extractedData.questionMarks.q3?.c || 0}
+                        </Text>
+                      </View>
+                    </View>
+                  </View>
+                )}
+              </ScrollView>
             )}
+
+            <View style={styles.previewActions}>
+              <TouchableOpacity
+                style={[styles.actionButton, styles.editButton]}
+                onPress={() => setShowPreview(false)}
+              >
+                <Octicons name="pencil" size={16} color="#666" />
+                <Text style={styles.editButtonText}>Edit</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[
+                  styles.actionButton,
+                  styles.submitButton,
+                  submitting && styles.submitButtonDisabled,
+                ]}
+                onPress={handleSubmitMarksheet}
+                disabled={submitting}
+              >
+                {submitting ? (
+                  <ActivityIndicator size="small" color="#FFF" />
+                ) : (
+                  <>
+                    <Octicons name="upload" size={16} color="#FFF" />
+                    <Text style={styles.submitButtonText}>Add to Excel</Text>
+                  </>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
-        </SafeAreaView>
+        </View>
       </Modal>
     </SafeAreaView>
   );
 }
 
-// Styles remain exactly the same as before
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "#FDF2F2",
+  container: { flex: 1, backgroundColor: "#FFFFFF" },
+  loadingContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
+  loadingText: {
+    marginTop: 12,
+    fontSize: 16,
+    fontFamily: "IBM-Regular",
+    color: "#666",
   },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    backgroundColor: "#FDF2F2",
+  permissionText: {
+    fontSize: 18,
+    fontFamily: "IBM-Bold",
+    color: "#000",
+    textAlign: "center",
+    marginBottom: 20,
   },
-  loadingLottie: {
-    width: 200,
-    height: 200,
+  permissionButton: {
+    backgroundColor: "#00B386",
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 8,
+  },
+  permissionButtonText: {
+    fontSize: 16,
+    fontFamily: "IBM-Medium",
+    color: "#FFFFFF",
   },
   header: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 20,
-    paddingVertical: 15,
-    backgroundColor: "transparent",
+    paddingVertical: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: "#F0F0F0",
   },
-  backButton: {
-    width: 44,
-    height: 44,
+  headerTitle: { fontSize: 18, fontFamily: "IBM-Bold", color: "#000" },
+  content: { flex: 1, paddingHorizontal: 20 },
+  subjectCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#E8F8F5",
+    borderRadius: 16,
+    padding: 16,
+    marginVertical: 20,
+    borderWidth: 1,
+    borderColor: "#00B386",
+  },
+  subjectIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: "#00B386",
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 22,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    marginRight: 16,
   },
-  headerTitle: {
+  subjectInfo: { flex: 1 },
+  subjectName: {
+    fontSize: 18,
+    fontFamily: "IBM-Bold",
+    color: "#000",
+    marginBottom: 4,
+  },
+  teacherName: {
+    fontSize: 14,
+    fontFamily: "IBM-Medium",
+    color: "#00B386",
+    marginBottom: 2,
+  },
+  scanInfo: {
+    fontSize: 12,
+    fontFamily: "IBM-Regular",
+    color: "#666",
+    marginBottom: 2,
+  },
+  teacherCode: { fontSize: 11, fontFamily: "IBM-Regular", color: "#999" },
+  scanSection: { marginBottom: 30 },
+  sectionTitle: {
     fontSize: 20,
     fontFamily: "IBM-Bold",
     color: "#000",
-    textAlign: "center",
-    flex: 1,
+    marginBottom: 8,
   },
-  retakeButton: {
-    width: 44,
-    height: 44,
+  sectionSubtitle: {
+    fontSize: 14,
+    fontFamily: "IBM-Regular",
+    color: "#666",
+    marginBottom: 20,
+    lineHeight: 20,
+  },
+  scanOptions: { flexDirection: "row", gap: 16 },
+  scanOption: {
+    flex: 1,
+    backgroundColor: "#F6EFEF",
+    borderRadius: 16,
+    padding: 20,
+    alignItems: "center",
+    borderWidth: 2,
+    borderColor: "#0000002b",
+  },
+  scanOptionIcon: {
+    width: 64,
+    height: 64,
+    borderRadius: 16,
     justifyContent: "center",
     alignItems: "center",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 22,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    marginBottom: 12,
   },
-  mainContent: {
-    flex: 1,
-    paddingHorizontal: 20,
-    paddingTop: 20,
+  scanOptionText: {
+    fontSize: 16,
+    fontFamily: "IBM-Bold",
+    color: "#000",
+    marginBottom: 4,
   },
+  scanOptionSubtext: {
+    fontSize: 12,
+    fontFamily: "IBM-Regular",
+    color: "#666",
+    textAlign: "center",
+  },
+  imageSection: { marginBottom: 30 },
   imageContainer: {
-    width: "100%",
-    height: height * 0.45,
-    borderRadius: 20,
+    borderRadius: 16,
     overflow: "hidden",
-    backgroundColor: "#FFFFFF",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.15,
-    shadowRadius: 16,
-    elevation: 8,
+    backgroundColor: "#F8F9FA",
     position: "relative",
   },
-  previewImage: {
-    width: "100%",
-    height: "100%",
-  },
-  statusBadge: {
-    position: "absolute",
-    top: 16,
-    right: 16,
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "rgba(255, 255, 255, 0.95)",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
-  },
-  statusText: {
-    marginLeft: 6,
-    fontSize: 12,
-    fontFamily: "IBM-Medium",
-    color: "#333",
-  },
-  processingOverlay: {
+  scannedImage: { width: "100%", height: 200, resizeMode: "cover" },
+  extractingOverlay: {
     position: "absolute",
     top: 0,
     left: 0,
@@ -990,197 +1391,169 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
   },
-  processingText: {
-    marginTop: 12,
+  extractingText: {
     fontSize: 16,
     fontFamily: "IBM-Medium",
     color: "#FFFFFF",
+    marginTop: 12,
   },
-  infoContainer: {
-    paddingTop: 32,
+  processingCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#E8F8F5",
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 20,
+    gap: 12,
+  },
+  processingText: { fontSize: 14, fontFamily: "IBM-Medium", color: "#00B386" },
+  camera: { flex: 1 },
+  cameraOverlay: { flex: 1, backgroundColor: "transparent" },
+  cameraHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 20,
+    paddingTop: 60,
     paddingBottom: 20,
+  },
+  cameraCloseButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    justifyContent: "center",
     alignItems: "center",
   },
-  infoTitle: {
-    fontSize: 24,
+  cameraTitle: { fontSize: 18, fontFamily: "IBM-Bold", color: "#FFFFFF" },
+  cameraFlipButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  scanFrame: {
+    flex: 1,
+    marginHorizontal: 40,
+    marginVertical: 60,
+    borderWidth: 2,
+    borderColor: "#00B386",
+    borderRadius: 16,
+    backgroundColor: "transparent",
+    borderStyle: "dashed",
+  },
+  cameraFooter: { alignItems: "center", paddingBottom: 60 },
+  captureButton: {
+    width: 80,
+    height: 80,
+    borderRadius: 40,
+    backgroundColor: "#FFFFFF",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  captureButtonInner: {
+    width: 60,
+    height: 60,
+    borderRadius: 30,
+    backgroundColor: "#00B386",
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  previewModal: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 20,
+    marginHorizontal: 20,
+    maxHeight: "80%",
+    width: "90%",
+  },
+  modalHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingHorizontal: 24,
+    paddingTop: 24,
+    paddingBottom: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: "#F0F0F0",
+  },
+  modalTitle: { fontSize: 20, fontFamily: "IBM-Bold", color: "#000" },
+  previewContent: {
+    paddingHorizontal: 24,
+    paddingVertical: 20,
+    maxHeight: 400,
+  },
+  previewSection: { marginBottom: 24 },
+  previewSectionTitle: {
+    fontSize: 16,
     fontFamily: "IBM-Bold",
     color: "#000",
-    textAlign: "center",
     marginBottom: 12,
   },
-  infoSubtitle: {
-    fontSize: 16,
+  previewRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    marginBottom: 8,
+  },
+  previewLabel: {
+    fontSize: 14,
     fontFamily: "IBM-Regular",
     color: "#666",
-    textAlign: "center",
-    lineHeight: 22,
-    paddingHorizontal: 20,
+    flex: 1,
   },
-  bottomCard: {
-    backgroundColor: "#A8E6A3",
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    paddingHorizontal: 20,
-    paddingVertical: 32,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: -4 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
-    elevation: 8,
+  previewValue: {
+    fontSize: 14,
+    fontFamily: "IBM-Medium",
+    color: "#000",
+    flex: 2,
+    textAlign: "right",
   },
-  primaryActions: {
+  questionGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  questionCard: {
+    backgroundColor: "#F0F9FF",
+    padding: 12,
+    borderRadius: 8,
+    minWidth: "30%",
+  },
+  questionTitle: {
+    fontSize: 14,
+    fontFamily: "IBM-Bold",
+    color: "#00B386",
+    marginBottom: 4,
+  },
+  questionMarks: { fontSize: 12, fontFamily: "IBM-Regular", color: "#666" },
+  previewActions: {
     flexDirection: "row",
-    gap: 16,
+    paddingHorizontal: 24,
+    paddingBottom: 24,
+    gap: 12,
   },
-  primaryButton: {
+  actionButton: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     paddingVertical: 16,
-    paddingHorizontal: 20,
-    borderRadius: 25,
-    gap: 8,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 6,
-  },
-  analyzeButton: {
-    backgroundColor: "#000",
-  },
-  disabledButton: {
-    backgroundColor: "#666",
-    opacity: 0.7,
-  },
-  primaryButtonText: {
-    fontSize: 16,
-    fontFamily: "IBM-Medium",
-    color: "#FFF",
-  },
-  // Modal styles
-  modalContainer: {
-    flex: 1,
-    backgroundColor: "#FDF2F2",
-  },
-  modalHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 20,
-    paddingVertical: 15,
-    borderBottomWidth: 1,
-    borderBottomColor: "#E0E0E0",
-  },
-  modalCloseButton: {
-    width: 40,
-    height: 40,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  modalTitle: {
-    fontSize: 20,
-    fontFamily: "IBM-Bold",
-    color: "#000",
-  },
-  modalSpacer: {
-    width: 40,
-  },
-  modalContent: {
-    flex: 1,
-    padding: 20,
-  },
-  modalSubtitle: {
-    fontSize: 16,
-    fontFamily: "IBM-Regular",
-    color: "#666",
-    textAlign: "center",
-    marginBottom: 20,
-    lineHeight: 22,
-  },
-  modalLoading: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  modalLoadingText: {
-    marginTop: 12,
-    fontSize: 16,
-    fontFamily: "IBM-Regular",
-    color: "#666",
-  },
-  filesList: {
-    flex: 1,
-  },
-  fileItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#FFFFFF",
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  fileIconContainer: {
-    width: 48,
-    height: 48,
     borderRadius: 12,
-    backgroundColor: "#E8F8F5",
-    justifyContent: "center",
-    alignItems: "center",
-    marginRight: 16,
-  },
-  fileDetails: {
-    flex: 1,
-  },
-  fileNameText: {
-    fontSize: 16,
-    fontFamily: "IBM-Medium",
-    color: "#000",
-    marginBottom: 4,
-  },
-  fileMetaText: {
-    fontSize: 14,
-    fontFamily: "IBM-Regular",
-    color: "#666",
-  },
-  emptyFilesState: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingVertical: 60,
-  },
-  emptyFilesTitle: {
-    fontSize: 18,
-    fontFamily: "IBM-Bold",
-    color: "#333",
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  emptyFilesText: {
-    fontSize: 16,
-    fontFamily: "IBM-Regular",
-    color: "#666",
-    textAlign: "center",
-    marginBottom: 32,
-  },
-  createNewButton: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#000",
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 25,
     gap: 8,
   },
-  createNewButtonText: {
+  editButton: {
+    backgroundColor: "#F8F9FA",
+    borderWidth: 1,
+    borderColor: "#E0E0E0",
+  },
+  editButtonText: { fontSize: 16, fontFamily: "IBM-Medium", color: "#666" },
+  submitButton: { backgroundColor: "#00B386" },
+  submitButtonDisabled: { backgroundColor: "#999", opacity: 0.6 },
+  submitButtonText: {
     fontSize: 16,
     fontFamily: "IBM-Medium",
-    color: "#FFF",
+    color: "#FFFFFF",
   },
 });

@@ -14,6 +14,7 @@ import { useLoadFonts } from "../hooks/useLoadFonts";
 import { router } from "expo-router";
 import { onAuthStateChanged, User } from "firebase/auth";
 import { auth } from "../db/firebase";
+import Constants from "expo-constants";
 
 const { width, height } = Dimensions.get("window");
 
@@ -31,21 +32,21 @@ export default function FoxwiseScreen() {
       console.log("  - User:", user ? `${user.email} (${user.uid})` : "null");
 
       setUser(user);
-      
+
       if (user) {
         // User is already logged in, prepare for navigation
         console.log("✅ User already logged in, preparing to redirect...");
         setIsNavigating(true);
-        
+
         // Navigate after a brief moment to show loading feedback
         router.replace("/tabs/home");
-        
       } else {
         console.log("❌ No user logged in, will show welcome screen");
         // Only mark auth check as complete when we're sure there's no user
         setAuthCheckComplete(true);
       }
     });
+
 
     // Cleanup subscription on unmount
     return () => {
@@ -57,7 +58,8 @@ export default function FoxwiseScreen() {
   // Show loading until:
   // 1. Fonts are loaded AND
   // 2. Auth check is complete (no user found) OR user is navigating
-  const shouldShowLoading = !fontsLoaded || (!authCheckComplete && !isNavigating);
+  const shouldShowLoading =
+    !fontsLoaded || (!authCheckComplete && !isNavigating);
 
   if (shouldShowLoading) {
     return (
@@ -68,7 +70,6 @@ export default function FoxwiseScreen() {
           loop
           style={styles.loadinglottie}
         />
-        
       </View>
     );
   }
@@ -79,7 +80,7 @@ export default function FoxwiseScreen() {
       <StatusBar barStyle="dark-content" backgroundColor="#F5F0F0" />
 
       <View style={styles.logoContainer}>
-        <Text style={styles.logo}>Syllo.</Text>
+        <Text style={styles.logo}>Automark.</Text>
       </View>
 
       <View style={styles.mainContent}>

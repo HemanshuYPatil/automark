@@ -15,7 +15,7 @@ import { CameraView, CameraType, useCameraPermissions } from "expo-camera";
 import * as ImagePicker from 'expo-image-picker';
 import * as FileSystem from 'expo-file-system';
 import { Octicons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import { useLoadFonts } from "../../hooks/useLoadFonts";
 import { InfoModal } from "../../components/modal";
 
@@ -34,9 +34,8 @@ export default function FoodCameraScreen({ navigation }: FoodCameraScreenProps) 
   const [capturedPhotoUri, setCapturedPhotoUri] = useState<string | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const fontsLoaded = useLoadFonts();
-  
   const cameraRef = useRef<CameraView>(null);
-  
+  const {teachercode,teacherId} = useLocalSearchParams();
   // Animation values
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const captureAnim = useRef(new Animated.Value(1)).current;
@@ -136,6 +135,7 @@ export default function FoodCameraScreen({ navigation }: FoodCameraScreenProps) 
       const persistentUri = await copyImageToPersistentStorage(photo.uri);
       setCapturedPhotoUri(persistentUri);
       
+      console.log(teachercode);
       // Navigate to ImagePreview with persistent URI
       setTimeout(() => {
         setImageCapturing(false);
@@ -144,9 +144,11 @@ export default function FoodCameraScreen({ navigation }: FoodCameraScreenProps) 
           params: {
             imageUri: persistentUri,
             fromCamera: 'true',
+            teachercode
           }
         });
       }, 300);
+      
       
     } catch (error) {
       console.error('Failed to capture or save photo:', error);
@@ -188,6 +190,8 @@ export default function FoodCameraScreen({ navigation }: FoodCameraScreenProps) 
             params: {
               imageUri: persistentUri,
               fromCamera: 'false',
+              teachercode,
+              teacherId
             }
           });
         } catch (error) {

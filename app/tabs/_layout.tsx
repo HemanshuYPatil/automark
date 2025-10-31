@@ -51,6 +51,10 @@ export default function Layout() {
             IconComponent = FontAwesome6;
             iconName = "newspaper";
           }
+          else if (route.name === "submission") {
+           IconComponent = Ionicons;
+            iconName = "scan";
+          }
           
           if (focused) {
             return (
@@ -87,10 +91,11 @@ export default function Layout() {
           title: "Home",
         }}
       />
+     
       <Tabs.Screen
-        name="scan"
+        name="submission"
         options={{
-          title: "Scan",
+          title: "Ask Foxy",
         }}
       />
       <Tabs.Screen
@@ -99,6 +104,7 @@ export default function Layout() {
           title: "Ask Foxy",
         }}
       />
+       
     </Tabs>
   );
 }

@@ -9,17 +9,19 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { getFirestore } from "firebase/firestore";
 
 const firebaseConfig = {
-  apiKey: "AIzaSyBnrRYdUDDlb2tKddtcWeMa9flXPy0qlcA",
-  authDomain: "syllo-b0f0b.firebaseapp.com",
-  projectId: "syllo-b0f0b",
-  storageBucket: "syllo-b0f0b.firebasestorage.app",
-  messagingSenderId: "898882178615",
-  appId: "1:898882178615:web:abaaf65056b18a8c9b39b2",
-  measurementId: "G-CV0N2LVF5S"
+  apiKey: "AIzaSyClXyfvLKs1aEkZIKk5UKoVuSPUjIxx4sw",
+  authDomain: "chatbuddy-9d4f4.firebaseapp.com",
+  databaseURL: "https://chatbuddy-9d4f4-default-rtdb.firebaseio.com",
+  projectId: "chatbuddy-9d4f4",
+  storageBucket: "chatbuddy-9d4f4.appspot.com",
+  messagingSenderId: "1034615009491",
+  appId: "1:1034615009491:web:2c5d1170c63daf2e0a2426",
+  measurementId: "G-1KVJEYFK0M",
 };
 
 // Initialize app
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
+const app =
+  getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
 
 // Initialize Auth with AsyncStorage persistence
 const auth = initializeAuth(app, {

@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Syllo",
-    "slug": "syllo",
+    "name": "Automark",
+    "slug": "automark",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -16,7 +16,6 @@
           "organization": "syllo-error-management",
           "project": "react-native",
           "url": "https://sentry.io/"
-
         }
       ]
     ],
@@ -39,12 +38,11 @@
     "web": {
       "favicon": "./assets/favicon.png"
     },
+    "owner": "SunaAI",
     "extra": {
-      "router": {},
       "eas": {
-        "projectId": "68dcc262-787d-4346-834e-248b49054c71"
+        "projectId": "0ea2b62c-4742-4eb0-a833-f40c9dcc9afd"
       }
-    },
-    "owner": "sylloai"
+    }
   }
 }
